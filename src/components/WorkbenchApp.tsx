@@ -1,0 +1,2621 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Code2,
+  Copy,
+  FileText,
+  GitBranch,
+  History,
+  Home,
+  Inbox,
+  Layout,
+  Loader2,
+  Mic,
+  MicOff,
+  PauseCircle,
+  RotateCcw,
+  Settings,
+  Sparkles,
+  Wand2,
+  X,
+} from "lucide-react";
+import { AgentLogo } from "@/components/AgentLogos";
+import { ExpandToggleButton, handleCardLightMove } from "@/components/ExpandDock";
+import { LiquidStepper } from "@/components/LiquidStepper";
+import { MermaidViewer } from "@/components/MermaidViewer";
+import { PrdHistoryModal } from "@/components/PrdHistoryModal";
+import { RequirementPoolModal } from "@/components/RequirementPoolModal";
+import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
+import { Step1Requirement } from "@/components/steps/Step1Requirement";
+import { Step3Prototype } from "@/components/steps/Step3Prototype";
+import { Step4Prd } from "@/components/steps/Step4Prd";
+import { renderMermaidToPngDataUrl } from "@/lib/mermaid-export";
+import {
+  MAX_PROTOTYPE_IMAGE_BYTES,
+  MAX_PROTOTYPE_IMAGES,
+  MAX_PROTOTYPE_TOTAL_BYTES,
+  PROTOTYPE_IMAGE_TYPES,
+} from "@/lib/prototype-images";
+import {
+  clearWorkbenchDraft,
+  getWorkflowContentFingerprint,
+  hydrateWorkflowState,
+  loadHistoryUnreadCount,
+  loadWorkbenchDraft,
+  resolveRequirementTitle,
+  saveHistoryUnreadCount,
+  saveWorkbenchDraft,
+} from "@/lib/workbench-draft";
+import type {
+  AvailableMarker,
+  ClarificationAnswer,
+  CodeMatchItem,
+  PrdHistoryMeta,
+  PromptField,
+  PrototypeCaptureItem,
+  PublicWorkbenchConfig,
+  RequirementPoolMeta,
+  RequirementPoolRecord,
+  WorkflowState,
+  WorkflowStep,
+} from "@/types/workbench";
+
+const DEFAULT_TITLE = "";
+
+const STEPS: {
+  step: WorkflowStep;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { step: 1, shortLabel: "需求澄清", icon: Code2 },
+  { step: 2, shortLabel: "业务流程图", icon: GitBranch },
+  { step: 3, shortLabel: "交互原型", icon: Layout },
+  { step: 4, shortLabel: "PRD 文档", icon: FileText },
+];
+
+function createInitialState(): WorkflowState {
+  return {
+    title: DEFAULT_TITLE,
+    historyId: "",
+    poolId: "",
+    currentStep: 1,
+    requirement: "",
+    clarification: null,
+    enableCodeMatch: false,
+    codeDir: "",
+    codeMatchResult: null,
+    enableLocalKnowledge: false,
+    localKnowledgeMatchResult: null,
+    supplementedRequirement: "",
+    flowchartMermaid: "",
+    flowchartImageDataUrl: "",
+    flowchartHtmlUrl: "",
+    flowchartRequirement: "",
+    flowchartFeedback: "",
+    flowchartHistory: [],
+    flowchartConfirmed: false,
+    selectedScreenshots: [],
+    prototypeHtml: "",
+    prototypePreviewUrl: "",
+    prototypeCaptures: [],
+    prototypeDescription: "",
+    prototypeEditPrompt: "",
+    prototypeConfirmed: false,
+    prdMarkdown: "",
+    prdReviewRounds: [],
+    prdGateRounds: [],
+  };
+}
+
+function formatClarificationForPrompt(rounds: ClarificationAnswer[][]): string {
+  return rounds
+    .flat()
+    .filter(({ answer, skipped }) => answer.trim() || skipped)
+    .map(({ question, answer, skipped }, index) => {
+      const value = answer.trim()
+        ? answer.trim()
+        : "按常规默认合理规则处理（用户跳过）";
+      return `${index + 1}. ${question}\n回答：${value}`;
+    })
+    .join("\n\n");
+}
+
+export function WorkbenchApp() {
+  const [state, setState] = useState<WorkflowState>(createInitialState);
+  const [unlockedSteps, setUnlockedSteps] = useState<WorkflowStep[]>([1]);
+  const [config, setConfig] = useState<PublicWorkbenchConfig>({
+    knowledgeConnected: false,
+    knowledgeSpaceId: "",
+    knowledgeApiKeyMasked: "",
+    knowledgeRepoCount: 0,
+    localKnowledgeDir: "",
+    prdArchiveDir: "",
+    selectedAgentId: "",
+    agentReady: false,
+  });
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  function openSettings(tab: SettingsTab = "agents") {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<PrdHistoryMeta[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [unreadHistoryCount, setUnreadHistoryCount] = useState(0);
+  const [prdSaveStatus, setPrdSaveStatus] = useState<"idle" | "dirty" | "saving" | "saved">("idle");
+  const lastSyncedHistoryRef = useRef<string>("");
+  const lastArchivedPrdRef = useRef<string>("");
+  const [poolOpen, setPoolOpen] = useState(false);
+  const [poolItems, setPoolItems] = useState<RequirementPoolMeta[]>([]);
+  const [loadingPool, setLoadingPool] = useState(false);
+  const lastPoolSnapshotRef = useRef<string>("");
+
+  function unlockStep(step: WorkflowStep) {
+    setUnlockedSteps((prev) => (prev.includes(step) ? prev : [...prev, step]));
+  }
+
+  function isStepUnlocked(step: WorkflowStep) {
+    return step === 1 || state.currentStep === step || unlockedSteps.includes(step);
+  }
+
+  const readingScreenshots = useRef(false);
+  const screenshotUploadVersion = useRef(0);
+  const nextScreenshotNumber = useRef(1);
+  const draftHydrated = useRef(false);
+
+  const [busy, setBusy] = useState<string>("");
+  const [notice, setNotice] = useState<{ type: "info" | "error"; text: string } | null>(null);
+  const [copiedPrd, setCopiedPrd] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{
+    src: string;
+    title: string;
+    token: string;
+  } | null>(null);
+  const [listening, setListening] = useState<PromptField | null>(null);
+  const [expandedModule, setExpandedModule] = useState<string | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clarification = state.clarification;
+  const rounds = clarification?.rounds ?? [];
+  const clarificationStale = Boolean(
+    clarification &&
+      clarification.rounds.length > 0 &&
+      clarification.requirement !== state.requirement
+  );
+  const codeMatch =
+    state.enableCodeMatch &&
+    config.knowledgeConnected &&
+    state.codeMatchResult?.requirement === state.requirement &&
+    state.codeMatchResult?.codeDir === "knowledge-mcp"
+      ? state.codeMatchResult
+      : null;
+  const needsCodeConnection = state.enableCodeMatch && !config.knowledgeConnected;
+  const enableLocalKnowledge = Boolean(state.enableLocalKnowledge);
+  const localKnowledgeMatch =
+    enableLocalKnowledge &&
+    Boolean(config.localKnowledgeDir) &&
+    state.localKnowledgeMatchResult?.requirement === state.requirement &&
+    state.localKnowledgeMatchResult?.dir === config.localKnowledgeDir &&
+    (state.localKnowledgeMatchResult?.title ?? "") === state.title.trim()
+      ? state.localKnowledgeMatchResult
+      : null;
+  const needsLocalKnowledgeDir = enableLocalKnowledge && !config.localKnowledgeDir;
+
+  const hasAnyWorkflowInput = Boolean(
+    state.requirement.trim() ||
+      state.flowchartMermaid.trim() ||
+      state.selectedScreenshots.length > 0 ||
+      state.prototypeHtml.trim() ||
+      state.prdMarkdown.trim()
+  );
+
+  const hasUnsavedWork = Boolean(hasAnyWorkflowInput || state.title.trim().length > 0);
+  const workflowFingerprint = useMemo(
+    () => (state.poolId ? getWorkflowContentFingerprint(state) : ""),
+    [state]
+  );
+  const hasUnsuspendedWork = Boolean(
+    hasUnsavedWork && (!state.poolId || workflowFingerprint !== lastPoolSnapshotRef.current)
+  );
+  const currentWorkLabel = resolveRequirementTitle(
+    state.title,
+    state.requirement,
+    state.prdMarkdown
+  );
+
+  // Restore local draft on mount
+  useEffect(() => {
+    setUnreadHistoryCount(loadHistoryUnreadCount());
+    const {
+      state: restoredState,
+      restored,
+      droppedLargeMedia,
+      poolSnapshotFingerprint,
+    } = loadWorkbenchDraft(createInitialState());
+    if (restored) {
+      if (restoredState.poolId) {
+        lastPoolSnapshotRef.current =
+          poolSnapshotFingerprint ?? getWorkflowContentFingerprint(restoredState);
+      }
+      if (restoredState.historyId && restoredState.prdMarkdown.trim()) {
+        const syncedTitle = resolveRequirementTitle(
+          restoredState.title,
+          restoredState.requirement,
+          restoredState.prdMarkdown
+        );
+        lastSyncedHistoryRef.current = `${restoredState.historyId}::${syncedTitle}::${restoredState.prdMarkdown}`;
+      }
+      setState(restoredState);
+      const restoredUnlocked = new Set<WorkflowStep>([1, restoredState.currentStep]);
+      if (restoredState.flowchartMermaid.trim()) restoredUnlocked.add(2);
+      if (restoredState.prototypeHtml.trim() || restoredState.selectedScreenshots.length > 0) {
+        restoredUnlocked.add(3);
+      }
+      if (restoredState.prdMarkdown.trim()) restoredUnlocked.add(4);
+      setUnlockedSteps(Array.from(restoredUnlocked));
+      const maxFigure = restoredState.selectedScreenshots.reduce(
+        (max, item) => Math.max(max, item.figure),
+        0
+      );
+      nextScreenshotNumber.current = maxFigure + 1;
+      setNotice({
+        type: "info",
+        text: droppedLargeMedia
+          ? "已自动恢复上次草稿的文本进度（大体积截图未缓存在浏览器本地，可按需重新添加）"
+          : "已自动恢复上次未完成的草稿",
+      });
+    }
+    draftHydrated.current = true;
+  }, []);
+
+  // Auto-save draft (debounced)
+  useEffect(() => {
+    if (!draftHydrated.current) return;
+    const poolSnapshotFingerprint = lastPoolSnapshotRef.current;
+    const saveDraft = () => {
+      if (poolSnapshotFingerprint === lastPoolSnapshotRef.current) {
+        saveWorkbenchDraft(state, DEFAULT_TITLE, poolSnapshotFingerprint);
+      }
+    };
+    const timer = window.setTimeout(saveDraft, 450);
+    if (state.poolId) window.addEventListener("pagehide", saveDraft);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", saveDraft);
+    };
+  }, [state]);
+
+  async function refreshHistoryList() {
+    setLoadingHistory(true);
+    try {
+      const res = await fetch("/api/history");
+      if (!res.ok) return;
+      const json = (await res.json()) as { items?: PrdHistoryMeta[] };
+      if (Array.isArray(json.items)) {
+        setHistoryItems(json.items);
+      }
+    } catch {
+      // Ignore transient history load errors
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
+  async function refreshPoolList() {
+    setLoadingPool(true);
+    try {
+      const res = await fetch("/api/pool");
+      if (!res.ok) return;
+      const json = (await res.json()) as { items?: RequirementPoolMeta[] };
+      if (Array.isArray(json.items)) {
+        setPoolItems(json.items);
+      }
+    } catch {
+      // Ignore transient pool load errors
+    } finally {
+      setLoadingPool(false);
+    }
+  }
+
+  // Load recent code dirs, history, and requirement pool metadata from server
+  useEffect(() => {
+    let cancelled = false;
+    async function init() {
+      try {
+        const [cfgRes, historyRes, poolRes] = await Promise.all([
+          fetch("/api/config"),
+          fetch("/api/history"),
+          fetch("/api/pool"),
+        ]);
+        if (cancelled) return;
+        if (cfgRes.ok) {
+          const cfg = (await cfgRes.json()) as PublicWorkbenchConfig;
+          if (!cancelled) setConfig(cfg);
+        }
+        if (historyRes.ok) {
+          const historyJson = (await historyRes.json()) as { items?: PrdHistoryMeta[] };
+          if (!cancelled && Array.isArray(historyJson.items)) {
+            setHistoryItems(historyJson.items);
+          }
+        }
+        if (poolRes.ok) {
+          const poolJson = (await poolRes.json()) as { items?: RequirementPoolMeta[] };
+          if (!cancelled && Array.isArray(poolJson.items)) {
+            setPoolItems(poolJson.items);
+          }
+        }
+      } catch {
+        // Ignore transient init errors
+      } finally {
+        if (!cancelled) setConfigLoaded(true);
+      }
+    }
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    setExpandedModule(null);
+  }, [state.currentStep]);
+
+  useEffect(() => {
+    if (!expandedModule) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        !previewImage &&
+        !confirmResetOpen &&
+        !historyOpen &&
+        !poolOpen &&
+        !settingsOpen
+      ) {
+        setExpandedModule(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expandedModule, previewImage, confirmResetOpen, historyOpen, poolOpen, settingsOpen]);
+
+  useEffect(() => {
+    if (!previewImage && !confirmResetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreviewImage(null);
+        setConfirmResetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewImage, confirmResetOpen]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
+  const availableMarkers = useMemo<AvailableMarker[]>(() => {
+    const markers: AvailableMarker[] = [];
+    if (state.flowchartMermaid.trim()) {
+      markers.push({
+        id: "flowchart",
+        label: "业务流程图",
+        src: state.flowchartImageDataUrl || undefined,
+        isFlowchart: true,
+      });
+    }
+    state.selectedScreenshots.forEach((s) => {
+      markers.push({
+        id: `ref-${s.figure}`,
+        label: `参考截图 ${s.figure}`,
+        src: s.previewUrl,
+      });
+    });
+    state.prototypeCaptures.forEach((cap, idx) => {
+      markers.push({
+        id: cap.id,
+        label: `原型图 ${idx + 1}：${cap.title}`,
+        src: cap.dataUrl,
+      });
+    });
+    return markers;
+  }, [
+    state.flowchartMermaid,
+    state.flowchartImageDataUrl,
+    state.selectedScreenshots,
+    state.prototypeCaptures,
+  ]);
+
+  const contextSummary = useMemo(() => {
+    const items: string[] = [];
+    if (state.requirement.trim()) items.push("需求描述");
+    if (rounds.some((r) => r.some((item) => item.answer.trim()))) items.push("需求澄清问答");
+    if (state.supplementedRequirement.trim()) items.push("流程补充规则");
+    if (codeMatch?.matches.length) items.push(`匹配代码 ×${codeMatch.matches.length}`);
+    if (localKnowledgeMatch?.matches.length)
+      items.push(`本地知识库 ×${localKnowledgeMatch.matches.length}`);
+    if (state.flowchartMermaid.trim()) items.push("业务流程图 ×1");
+    if (state.selectedScreenshots.length) items.push(`参考截图 ×${state.selectedScreenshots.length}`);
+    if (state.prototypeCaptures.length) items.push(`原型自动截图 ×${state.prototypeCaptures.length}`);
+    else if (state.prototypeHtml.trim()) items.push("交互原型 HTML");
+    return items.length ? items : ["基础需求标题"];
+  }, [
+    state.requirement,
+    rounds,
+    state.supplementedRequirement,
+    codeMatch,
+    localKnowledgeMatch,
+    state.flowchartMermaid,
+    state.selectedScreenshots.length,
+    state.prototypeCaptures.length,
+    state.prototypeHtml,
+  ]);
+
+  function showError(err: unknown) {
+    setNotice({
+      type: "error",
+      text: err instanceof Error ? err.message : typeof err === "string" ? err : "操作失败，请重试",
+    });
+  }
+
+  function showInfo(text: string) {
+    setNotice({ type: "info", text });
+  }
+
+  function toggleVoiceInput(field: PromptField) {
+    if (listening) {
+      if (listening === field) recognitionRef.current?.stop();
+      return;
+    }
+
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+        onerror: ((e: { error: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+        onerror: ((e: { error: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showError("当前浏览器不支持语音识别，请使用 Chrome / Edge / Safari 最新版");
+      return;
+    }
+
+    const recognition = new SpeechRec();
+    recognition.lang = "zh-CN";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+
+    recognition.onresult = (event) => {
+      let appended = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          appended += event.results[i][0].transcript;
+        }
+      }
+      if (appended) {
+        setState((prev) => ({
+          ...prev,
+          [field]: prev[field] + appended,
+        }));
+      }
+    };
+
+    recognition.onerror = (event) => {
+      setListening(null);
+      if (event.error !== "aborted") {
+        showError(`语音识别失败：${event.error}`);
+      }
+    };
+
+    recognition.onend = () => {
+      setListening(null);
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(field);
+      showInfo("正在聆听中文语音输入，说完再次点击「停止语音」即可");
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleOptimizePrompt(field: PromptField) {
+    const input = state[field];
+    if (!input.trim()) {
+      showError(field === "requirement" ? "请先填写需求内容" : "请先填写修改意见");
+      return;
+    }
+    setBusy(`optimize-${field}`);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/workflow/optimize-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requirement: input, target: field }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      setState((prev) => (prev[field] === input ? { ...prev, [field]: json.optimized } : prev));
+      showInfo("提示词已优化");
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function renderPromptActions(field: PromptField) {
+    const recording = listening === field;
+    const voiceLabel = recording ? "停止语音" : "语音输入";
+    return (
+      <div
+        role="group"
+        aria-label={field === "requirement" ? "需求输入工具" : "修改意见输入工具"}
+        className="flex flex-wrap items-center gap-2"
+      >
+        <button
+          type="button"
+          aria-label={voiceLabel}
+          title={voiceLabel}
+          onClick={() => toggleVoiceInput(field)}
+          disabled={Boolean(busy || (listening && !recording))}
+          className={`size-9 ${
+            recording
+              ? "inline-flex animate-pulse items-center justify-center rounded-full border border-red-400/60 bg-red-500/15 text-red-600 transition"
+              : "mac-btn-icon"
+          }`}
+        >
+          {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-[#18181b]" />}
+        </button>
+        <button
+          type="button"
+          aria-label="AI 润色"
+          title="一键优化表达"
+          onClick={() => handleOptimizePrompt(field)}
+          disabled={Boolean(busy || listening || !state[field].trim())}
+          className="mac-btn-accent h-9 px-3.5"
+        >
+          {busy === `optimize-${field}` ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Wand2 className="h-3.5 w-3.5" />
+          )}
+          <span>AI 润色</span>
+        </button>
+      </div>
+    );
+  }
+
+  function handleToggleCodeMatch(enableCodeMatch: boolean) {
+    setState((prev) =>
+      prev.enableCodeMatch === enableCodeMatch ? prev : { ...prev, enableCodeMatch }
+    );
+  }
+
+  function handleToggleLocalKnowledge(nextEnabled: boolean) {
+    setState((prev) =>
+      Boolean(prev.enableLocalKnowledge) === nextEnabled
+        ? prev
+        : { ...prev, enableLocalKnowledge: nextEnabled }
+    );
+  }
+
+  async function handleSaveLocalDirs(patch: {
+    localKnowledgeDir?: string;
+    prdArchiveDir?: string;
+  }) {
+    const res = await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
+    if (!res.ok) {
+      throw new Error(json.error || "保存目录配置失败");
+    }
+    setConfig((prev) => ({
+      ...prev,
+      localKnowledgeDir: json.localKnowledgeDir || "",
+      prdArchiveDir: json.prdArchiveDir || "",
+    }));
+    if (patch.localKnowledgeDir !== undefined) {
+      setState((prev) => ({ ...prev, localKnowledgeMatchResult: null }));
+    }
+  }
+
+  async function handleConnectKnowledge(spaceId: string, apiKey: string) {
+    const res = await fetch("/api/knowledge/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId, apiKey }),
+    });
+    const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
+    if (!res.ok) {
+      throw new Error(json.error || "代码助手对接失败");
+    }
+    setConfig((prev) => ({
+      ...prev,
+      knowledgeConnected: Boolean(json.knowledgeConnected),
+      knowledgeSpaceId: json.knowledgeSpaceId || "",
+      knowledgeApiKeyMasked: json.knowledgeApiKeyMasked || "",
+      knowledgeRepoCount: json.knowledgeRepoCount || 0,
+    }));
+    setState((prev) => ({ ...prev, codeMatchResult: null }));
+    showInfo(
+      json.knowledgeRepoCount
+        ? `代码助手已完成对接（已接入 ${json.knowledgeRepoCount} 个代码仓库）`
+        : "代码助手已完成对接"
+    );
+  }
+
+  async function handleDisconnectKnowledge() {
+    const res = await fetch("/api/knowledge/connect", { method: "DELETE" });
+    const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
+    if (!res.ok) {
+      throw new Error(json.error || "断开连接失败");
+    }
+    setConfig((prev) => ({
+      ...prev,
+      knowledgeConnected: false,
+      knowledgeSpaceId: "",
+      knowledgeApiKeyMasked: "",
+      knowledgeRepoCount: 0,
+    }));
+    setState((prev) => ({ ...prev, codeMatchResult: null }));
+    showInfo("已断开代码助手连接");
+  }
+
+  function formatCodeContext(matches: CodeMatchItem[]) {
+    return matches.map(({ filePath, snippet }) => `来源：${filePath}\n${snippet}`).join("\n\n");
+  }
+
+  async function getCodeMatches(refresh = false): Promise<CodeMatchItem[]> {
+    if (!state.enableCodeMatch) return [];
+    if (!config.knowledgeConnected) {
+      throw new Error("请先填写 API-Key 并完成代码助手对接");
+    }
+    if (codeMatch && !refresh) return codeMatch.matches;
+
+    const { requirement } = state;
+    const res = await fetch("/api/workflow/analyze-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requirement }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error);
+    const matches = json.matches as CodeMatchItem[];
+    setState((prev) =>
+      prev.enableCodeMatch && prev.requirement === requirement
+        ? { ...prev, codeMatchResult: { requirement, codeDir: "knowledge-mcp", matches } }
+        : prev
+    );
+    return matches;
+  }
+
+  async function handleAnalyzeCode() {
+    setBusy("analyze-code");
+    setNotice(null);
+    try {
+      await getCodeMatches(true);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function getLocalKnowledgeMatches(refresh = false): Promise<CodeMatchItem[]> {
+    if (!state.enableLocalKnowledge) return [];
+    const dir = config.localKnowledgeDir.trim();
+    if (!dir) {
+      throw new Error("请先在「设置 → 知识库」中选择本地知识库目录");
+    }
+    if (localKnowledgeMatch && !refresh) return localKnowledgeMatch.matches;
+
+    const { title, requirement } = state;
+    if (!requirement.trim()) return [];
+    const res = await fetch("/api/workflow/search-local-kb", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, requirement }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || "本地知识库检索失败");
+    const matches = json.matches as CodeMatchItem[];
+    setState((prev) =>
+      prev.enableLocalKnowledge &&
+      prev.requirement === requirement &&
+      prev.title.trim() === title.trim()
+        ? { ...prev, localKnowledgeMatchResult: { requirement, dir, matches, title: title.trim() } }
+        : prev
+    );
+    return matches;
+  }
+
+  async function handleSearchLocalKnowledge() {
+    setBusy("search-local-kb");
+    setNotice(null);
+    try {
+      await getLocalKnowledgeMatches(true);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handleToggleArchiveOnComplete(next: boolean) {
+    if (next && !config.prdArchiveDir.trim()) {
+      openSettings("local-kb");
+      showInfo("请先在「设置 → 知识库」中选择 PRD 沉淀目录");
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      archivePrdOnComplete: next,
+    }));
+  }
+
+  async function handleClarifyRequirement() {
+    const requirement = state.requirement;
+    if (!requirement.trim()) {
+      showError("请先填写需求内容");
+      return;
+    }
+
+    const answered = rounds.flat().map((item) => ({
+      question: item.question,
+      answer: item.answer,
+      skipped: item.skipped || !item.answer.trim(),
+    }));
+    setBusy("clarify");
+    setNotice(null);
+    try {
+      const [codeMatches, localKbMatches] = await Promise.all([
+        getCodeMatches(),
+        getLocalKnowledgeMatches(),
+      ]);
+      const codeContext = formatCodeContext(codeMatches);
+      const localKnowledgeContext = formatCodeContext(localKbMatches);
+      const res = await fetch("/api/workflow/clarify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requirement, answered, codeContext, localKnowledgeContext }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+
+      const rawQuestions = Array.isArray(json.questions) ? json.questions : [];
+      const items: ClarificationAnswer[] = rawQuestions
+        .map((entry: unknown): ClarificationAnswer | null => {
+          if (typeof entry === "string" && entry.trim()) {
+            return { question: entry.trim(), answer: "", options: [], skipped: false };
+          }
+          if (
+            entry &&
+            typeof entry === "object" &&
+            typeof (entry as { question?: unknown }).question === "string"
+          ) {
+            const obj = entry as { question: string; options?: unknown };
+            const options = Array.isArray(obj.options)
+              ? obj.options.filter((o): o is string => typeof o === "string" && Boolean(o.trim()))
+              : [];
+            return {
+              question: obj.question.trim(),
+              answer: "",
+              options,
+              skipped: false,
+            };
+          }
+          return null;
+        })
+        .filter((item: ClarificationAnswer | null): item is ClarificationAnswer => item !== null);
+
+      setState((prev) => {
+        if (prev.requirement !== requirement) return prev;
+        const prevRounds = (prev.clarification?.rounds ?? []).map((round, rIdx, arr) =>
+          rIdx === arr.length - 1
+            ? round.map((q) => (q.answer.trim() ? q : { ...q, skipped: true }))
+            : round
+        );
+        return {
+          ...prev,
+          clarification: {
+            requirement,
+            rounds: items.length ? [...prevRounds, items] : prevRounds,
+            complete: items.length === 0,
+          },
+        };
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handleUpdateClarificationAnswer(
+    roundIndex: number,
+    questionIndex: number,
+    patch: Partial<Pick<ClarificationAnswer, "answer" | "skipped">>
+  ) {
+    setState((prev) => {
+      if (!prev.clarification || prev.clarification.complete) return prev;
+      if (prev.clarification.rounds.length !== roundIndex + 1) return prev;
+      const nextRounds = prev.clarification.rounds.map((items, index) =>
+        index === roundIndex
+          ? items.map((item, i) => (i === questionIndex ? { ...item, ...patch } : item))
+          : items
+      );
+      return {
+        ...prev,
+        clarification: {
+          ...prev.clarification,
+          rounds: nextRounds,
+        },
+      };
+    });
+  }
+
+  async function handleGenerateFlowchart(useFeedback = false) {
+    if (!state.requirement.trim()) {
+      showError("请先填写需求内容");
+      return;
+    }
+    if (useFeedback && !state.flowchartFeedback.trim()) {
+      showError("请先填写修改意见");
+      return;
+    }
+    setBusy("flowchart");
+    setNotice(null);
+    try {
+      const feedbackNote = state.flowchartFeedback.trim();
+      const [codeMatches, localKbMatches] = await Promise.all([
+        getCodeMatches(),
+        getLocalKnowledgeMatches(),
+      ]);
+      const codeContext = formatCodeContext(codeMatches);
+      const localKnowledgeContext = formatCodeContext(localKbMatches);
+      const res = await fetch("/api/workflow/flowchart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: state.title.trim() || resolveRequirementTitle("", state.requirement),
+          requirement: state.requirement,
+          codeSuggestions: codeContext,
+          localKnowledgeContext,
+          supplementedRequirement: useFeedback
+            ? [state.supplementedRequirement, feedbackNote].filter(Boolean).join("\n")
+            : state.supplementedRequirement,
+          clarification: formatClarificationForPrompt(rounds),
+          currentMermaid: useFeedback ? state.flowchartMermaid : "",
+          feedback: useFeedback ? feedbackNote : "",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      unlockStep(2);
+      setState((prev) => {
+        if (prev.requirement !== state.requirement) return prev;
+        const nextHistory = useFeedback
+          ? [
+              ...prev.flowchartHistory,
+              {
+                round: prev.flowchartHistory.length + 1,
+                note: feedbackNote,
+                time: new Date().toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  second: "2-digit",
+                }),
+              },
+            ]
+          : prev.flowchartHistory;
+        return {
+          ...prev,
+          currentStep: 2,
+          flowchartMermaid: json.mermaid,
+          flowchartImageDataUrl: typeof json.imageDataUrl === "string" ? json.imageDataUrl : "",
+          flowchartHtmlUrl: typeof json.htmlUrl === "string" ? json.htmlUrl : "",
+          flowchartRequirement: state.requirement,
+          flowchartConfirmed: false,
+          flowchartFeedback:
+            useFeedback && prev.flowchartFeedback.trim() === feedbackNote
+              ? ""
+              : prev.flowchartFeedback,
+          supplementedRequirement: useFeedback
+            ? [prev.supplementedRequirement, `第${nextHistory.length}轮调整：${feedbackNote}`]
+                .filter(Boolean)
+                .join("\n")
+            : prev.supplementedRequirement,
+          flowchartHistory: nextHistory,
+        };
+      });
+      if (json.renderWarning) {
+        showInfo(`已生成流程图（⚠️ ${json.renderWarning}）`);
+      } else {
+        showInfo(useFeedback ? "已根据修改意见更新流程图" : "流程图已生成，可在右侧预览确认");
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function addScreenshots(files: File[], pasted = false) {
+    if (!files.length || busy || readingScreenshots.current) return;
+
+    if (files.some((file) => !Object.hasOwn(PROTOTYPE_IMAGE_TYPES, file.type))) {
+      showError("请选择 PNG、JPG 或 WebP 截图");
+      return;
+    }
+    if (state.selectedScreenshots.length + files.length > MAX_PROTOTYPE_IMAGES) {
+      showError(`最多可添加 ${MAX_PROTOTYPE_IMAGES} 张截图`);
+      return;
+    }
+    const existingBytes = state.selectedScreenshots.reduce(
+      (total, screenshot) => total + screenshot.size,
+      0
+    );
+    if (
+      files.some((file) => file.size < 1 || file.size > MAX_PROTOTYPE_IMAGE_BYTES) ||
+      files.reduce((total, file) => total + file.size, existingBytes) > MAX_PROTOTYPE_TOTAL_BYTES
+    ) {
+      showError("单张截图最多 8 MB，总大小最多 24 MB");
+      return;
+    }
+
+    const version = screenshotUploadVersion.current;
+    readingScreenshots.current = true;
+    setBusy("screenshots");
+    setNotice(null);
+    try {
+      const items = await Promise.all(
+        files.map(
+          (file) =>
+            new Promise<WorkflowState["selectedScreenshots"][number]>((resolve, reject) => {
+              const figure = nextScreenshotNumber.current++;
+              const reader = new FileReader();
+              reader.onload = () =>
+                resolve({
+                  id: crypto.randomUUID(),
+                  figure,
+                  size: file.size,
+                  name: pasted
+                    ? `粘贴截图-${figure}.${PROTOTYPE_IMAGE_TYPES[file.type as keyof typeof PROTOTYPE_IMAGE_TYPES]}`
+                    : file.name,
+                  source: "upload",
+                  previewUrl: String(reader.result),
+                });
+              reader.onerror = () => reject(new Error(`无法读取图片：${file.name}`));
+              reader.readAsDataURL(file);
+            })
+        )
+      );
+      if (version === screenshotUploadVersion.current) {
+        setState((prev) => ({
+          ...prev,
+          selectedScreenshots: [...prev.selectedScreenshots, ...items],
+        }));
+      }
+    } catch (error) {
+      if (version === screenshotUploadVersion.current) showError(error);
+    } finally {
+      readingScreenshots.current = false;
+      setBusy("");
+    }
+  }
+
+  async function handleGeneratePrototype() {
+    const isEdit = Boolean(state.prototypeHtml);
+    if (isEdit && !state.prototypeEditPrompt.trim()) {
+      showError("请填写本轮修改意见");
+      return;
+    }
+    if (
+      !isEdit &&
+      !state.requirement.trim() &&
+      !state.flowchartMermaid.trim() &&
+      !state.prototypeDescription.trim() &&
+      !state.selectedScreenshots.length
+    ) {
+      showError("请至少填写需求内容、参考截图或界面说明");
+      return;
+    }
+
+    const version = screenshotUploadVersion.current;
+    const editPromptSnapshot = state.prototypeEditPrompt;
+    setBusy("prototype");
+    setNotice(null);
+    try {
+      const res = await fetch("/api/workflow/prototype", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requirement: state.requirement,
+          supplementedRequirement: state.supplementedRequirement,
+          flowchartMermaid: state.flowchartMermaid,
+          screenshots: state.selectedScreenshots.map(({ figure, name, previewUrl }) => ({
+            figure,
+            name,
+            dataUrl: previewUrl,
+          })),
+          description: state.prototypeDescription,
+          currentHtml: state.prototypeHtml,
+          editPrompt: isEdit ? editPromptSnapshot : "",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      if (version !== screenshotUploadVersion.current) return;
+      const captures = Array.isArray(json.captures) ? json.captures : [];
+      setState((prev) => ({
+        ...prev,
+        prototypeHtml: json.html,
+        prototypePreviewUrl: json.previewUrl,
+        prototypeCaptures: captures,
+        prototypeConfirmed: false,
+        prototypeEditPrompt:
+          isEdit && prev.prototypeEditPrompt === editPromptSnapshot ? "" : prev.prototypeEditPrompt,
+      }));
+      if (json.captureWarning) {
+        showInfo(`原型已生成。${json.captureWarning}`);
+      } else if (captures.length > 0) {
+        showInfo(`交互原型已生成，已在右侧展示预览，并自动截取 ${captures.length} 张关键界面图`);
+      } else {
+        showInfo("交互原型已生成，可在右侧直接体验");
+      }
+    } catch (err) {
+      if (version === screenshotUploadVersion.current) showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handleClearPrototype() {
+    setState((prev) => ({
+      ...prev,
+      prototypeHtml: "",
+      prototypePreviewUrl: "",
+      prototypeCaptures: [],
+      prototypeEditPrompt: "",
+      prototypeConfirmed: false,
+    }));
+    showInfo("已清空交互原型，进入下一步将按需求/参考截图生成 PRD");
+  }
+
+  async function handleRecapturePrototype() {
+    if (!state.prototypeHtml.trim() || busy) return;
+    setBusy("prototype-capture");
+    setNotice(null);
+    try {
+      const res = await fetch("/api/workflow/prototype/capture", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ html: state.prototypeHtml }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      const captures = Array.isArray(json.captures) ? json.captures : [];
+      setState((prev) => ({ ...prev, prototypeCaptures: captures }));
+      if (json.captureWarning) {
+        showInfo(json.captureWarning);
+      } else {
+        showInfo(`已重新自动截取 ${captures.length} 张原型界面图`);
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handleUpdateCapture(
+    id: string,
+    patch: Partial<Pick<PrototypeCaptureItem, "title" | "note">>
+  ) {
+    setState((prev) => ({
+      ...prev,
+      prototypeCaptures: prev.prototypeCaptures.map((item) =>
+        item.id === id ? { ...item, ...patch } : item
+      ),
+    }));
+  }
+
+  async function savePrdToHistory(params: {
+    id?: string;
+    title: string;
+    requirement: string;
+    prdMarkdown: string;
+    markers: AvailableMarker[];
+    flowchartMermaid?: string;
+    version: number;
+    trackSaveStatus?: boolean;
+  }): Promise<boolean> {
+    if (!params.prdMarkdown.trim()) return false;
+    if (params.trackSaveStatus) {
+      setPrdSaveStatus("saving");
+    }
+    const resolvedTitle = resolveRequirementTitle(
+      params.title,
+      params.requirement,
+      params.prdMarkdown
+    );
+    let markersToSave = params.markers;
+    if (
+      params.flowchartMermaid?.trim() &&
+      markersToSave.some((m) => m.id === "flowchart" && !m.src)
+    ) {
+      const rendered = await renderMermaidToPngDataUrl(params.flowchartMermaid).catch(
+        () => ""
+      );
+      if (rendered) {
+        markersToSave = markersToSave.map((m) =>
+          m.id === "flowchart" && !m.src ? { ...m, src: rendered } : m
+        );
+      }
+    }
+
+    try {
+      const res = await fetch("/api/history", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: params.id || undefined,
+          title: resolvedTitle,
+          prdMarkdown: params.prdMarkdown,
+          markers: markersToSave,
+        }),
+      });
+      if (!res.ok) {
+        if (params.trackSaveStatus) setPrdSaveStatus("dirty");
+        return false;
+      }
+      const json = (await res.json()) as { meta?: PrdHistoryMeta; isNew?: boolean };
+      const savedMeta = json.meta;
+      if (!savedMeta) {
+        if (params.trackSaveStatus) setPrdSaveStatus("dirty");
+        return false;
+      }
+
+      setHistoryItems((prev) => [
+        savedMeta,
+        ...prev.filter((item) => item.id !== savedMeta.id),
+      ]);
+
+      if (json.isNew) {
+        setUnreadHistoryCount((prev) => {
+          const next = prev + 1;
+          saveHistoryUnreadCount(next);
+          return next;
+        });
+      }
+
+      if (params.version === screenshotUploadVersion.current) {
+        lastSyncedHistoryRef.current = `${savedMeta.id}::${resolvedTitle}::${params.prdMarkdown}`;
+        setState((prev) =>
+          prev.historyId === savedMeta.id ? prev : { ...prev, historyId: savedMeta.id }
+        );
+        if (params.trackSaveStatus) {
+          setPrdSaveStatus("saved");
+        }
+      }
+      return true;
+    } catch {
+      if (params.trackSaveStatus) setPrdSaveStatus("dirty");
+      return false;
+    }
+  }
+
+  function handleSavePrdNow(overrideMarkdown?: string) {
+    const markdownToSave = overrideMarkdown ?? state.prdMarkdown;
+    if (busy || !markdownToSave.trim()) return;
+    const resolvedTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      markdownToSave
+    );
+    const snapshotKey = `${state.historyId}::${resolvedTitle}::${markdownToSave}`;
+    if (state.historyId && snapshotKey === lastSyncedHistoryRef.current) {
+      setPrdSaveStatus("saved");
+      return;
+    }
+    void savePrdToHistory({
+      id: state.historyId || undefined,
+      title: state.title,
+      requirement: state.requirement,
+      prdMarkdown: markdownToSave,
+      markers: availableMarkers,
+      flowchartMermaid: state.flowchartMermaid,
+      version: screenshotUploadVersion.current,
+      trackSaveStatus: true,
+    });
+  }
+
+  // Keep PRD history updated when user edits title or markdown
+  useEffect(() => {
+    if (!draftHydrated.current || busy) return;
+    if (!state.prdMarkdown.trim()) return;
+    if (!state.historyId && prdSaveStatus !== "dirty") return;
+    const resolvedTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      state.prdMarkdown
+    );
+    const snapshotKey = `${state.historyId}::${resolvedTitle}::${state.prdMarkdown}`;
+    if (state.historyId && snapshotKey === lastSyncedHistoryRef.current) return;
+
+    const version = screenshotUploadVersion.current;
+    const timer = window.setTimeout(() => {
+      void savePrdToHistory({
+        id: state.historyId || undefined,
+        title: state.title,
+        requirement: state.requirement,
+        prdMarkdown: state.prdMarkdown,
+        markers: availableMarkers,
+        flowchartMermaid: state.flowchartMermaid,
+        version,
+        trackSaveStatus: true,
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.historyId, state.title, state.prdMarkdown, availableMarkers, busy, prdSaveStatus]);
+
+  function handleOpenHistory() {
+    setHistoryOpen(true);
+    if (unreadHistoryCount > 0) {
+      setUnreadHistoryCount(0);
+      saveHistoryUnreadCount(0);
+    }
+  }
+
+  function handleHistoryUpdated(updatedMeta: PrdHistoryMeta, updatedMarkdown: string) {
+    setHistoryItems((prev) => [
+      updatedMeta,
+      ...prev.filter((item) => item.id !== updatedMeta.id),
+    ]);
+    setState((prev) => {
+      if (prev.historyId !== updatedMeta.id) return prev;
+      const syncedTitle = resolveRequirementTitle(
+        prev.title,
+        prev.requirement,
+        updatedMarkdown
+      );
+      lastSyncedHistoryRef.current = `${updatedMeta.id}::${syncedTitle}::${updatedMarkdown}`;
+      setPrdSaveStatus("saved");
+      return { ...prev, prdMarkdown: updatedMarkdown };
+    });
+  }
+
+  function handleHistoryDeleted(deletedId: string) {
+    setHistoryItems((prev) => prev.filter((item) => item.id !== deletedId));
+    setState((prev) => {
+      if (prev.historyId !== deletedId) return prev;
+      lastSyncedHistoryRef.current = "";
+      setPrdSaveStatus("idle");
+      return { ...prev, historyId: "" };
+    });
+  }
+
+  async function handleGeneratePrd() {
+    if (!hasAnyWorkflowInput) {
+      showError("请先填写需求内容或添加参考截图");
+      return;
+    }
+    const version = screenshotUploadVersion.current;
+    const currentHistoryId = state.historyId;
+    const currentTitle = state.title;
+    const currentRequirement = state.requirement;
+    const currentFlowchartMermaid = state.flowchartMermaid;
+    const currentMarkers = availableMarkers;
+    const requestTitle = currentTitle.trim() || resolveRequirementTitle("", currentRequirement);
+    setBusy("prd");
+    setNotice(null);
+    try {
+      const localKnowledgeContext =
+        enableLocalKnowledge && config.localKnowledgeDir.trim() && currentRequirement.trim()
+          ? formatCodeContext(await getLocalKnowledgeMatches())
+          : "";
+      const res = await fetch("/api/workflow/prd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: requestTitle,
+          requirement: currentRequirement,
+          codeSuggestions: codeMatch?.matches.map(({ filePath }) => filePath).join("\n") ?? "",
+          localKnowledgeContext,
+          supplementedRequirement: state.supplementedRequirement,
+          flowchartMermaid: currentFlowchartMermaid,
+          clarification: formatClarificationForPrompt(rounds),
+          prototypeNotes: state.prototypeHtml ? state.prototypeDescription : "",
+          prototypeHtml: state.prototypeHtml,
+          prototypeCaptures: state.prototypeCaptures.length
+            ? state.prototypeCaptures.map(({ id, title, note, dataUrl }) => ({
+                id,
+                title,
+                note,
+                dataUrl,
+              }))
+            : undefined,
+          screenshotNotes: state.selectedScreenshots.length
+            ? [state.prototypeDescription, state.prototypeHtml ? state.prototypeEditPrompt : ""]
+                .filter((note) => note.trim())
+                .join("\n\n")
+            : "",
+          screenshots: state.selectedScreenshots.length
+            ? state.selectedScreenshots.map(({ figure, name, previewUrl }) => ({
+                figure,
+                name,
+                dataUrl: previewUrl,
+              }))
+            : undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      if (version === screenshotUploadVersion.current) {
+        setState((prev) => ({
+          ...prev,
+          prdMarkdown: json.prdMarkdown,
+          prdReviewRounds: [],
+          prdGateRounds: [],
+        }));
+        void savePrdToHistory({
+          id: currentHistoryId || undefined,
+          title: currentTitle,
+          requirement: currentRequirement,
+          prdMarkdown: json.prdMarkdown,
+          markers: currentMarkers,
+          flowchartMermaid: currentFlowchartMermaid,
+          version,
+        });
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function runPrdAudit(mode: "standard" | "gate") {
+    if (!state.prdMarkdown.trim() || busy) return;
+    const version = screenshotUploadVersion.current;
+    const currentPrd = state.prdMarkdown;
+    const field = mode === "gate" ? "prdGateRounds" : "prdReviewRounds";
+    const previousRounds = state[field] ?? [];
+    const requestTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      currentPrd
+    );
+    setBusy(mode === "gate" ? "prd-gate-review" : "prd-review");
+    setNotice(null);
+    try {
+      const res = await fetch(
+        mode === "gate" ? "/api/workflow/prd/gate-review" : "/api/workflow/prd/review",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: requestTitle,
+            requirement: state.requirement,
+            clarification: formatClarificationForPrompt(rounds),
+            supplementedRequirement: state.supplementedRequirement,
+            prdMarkdown: currentPrd,
+            previousRounds,
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      if (version === screenshotUploadVersion.current && json.reviewRound) {
+        setState((prev) => ({
+          ...prev,
+          [field]: [...(prev[field] ?? []), json.reviewRound],
+        }));
+      }
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function toggleAuditIssueResolved(
+    field: "prdReviewRounds" | "prdGateRounds",
+    roundNumber: number,
+    issueId: string
+  ) {
+    setState((prev) => ({
+      ...prev,
+      [field]: (prev[field] ?? []).map((round) =>
+        round.round !== roundNumber
+          ? round
+          : {
+              ...round,
+              issues: round.issues.map((item) =>
+                item.id === issueId ? { ...item, resolved: !item.resolved } : item
+              ),
+            }
+      ),
+    }));
+  }
+
+  const handleReviewPrd = () => runPrdAudit("standard");
+  const handleGateReviewPrd = () => runPrdAudit("gate");
+  const handleToggleReviewIssueResolved = (roundNumber: number, issueId: string) =>
+    toggleAuditIssueResolved("prdReviewRounds", roundNumber, issueId);
+  const handleToggleGateIssueResolved = (roundNumber: number, issueId: string) =>
+    toggleAuditIssueResolved("prdGateRounds", roundNumber, issueId);
+
+  function enterStep3() {
+    unlockStep(3);
+    setState((prev) => ({
+      ...prev,
+      flowchartConfirmed: Boolean(prev.flowchartMermaid),
+      currentStep: 3,
+    }));
+  }
+
+  function enterStep4AndMaybeGenerate() {
+    unlockStep(4);
+    setState((prev) => ({
+      ...prev,
+      prototypeConfirmed: Boolean(prev.prototypeHtml),
+      currentStep: 4,
+    }));
+    if (!state.prdMarkdown.trim() && !busy && hasAnyWorkflowInput) {
+      void handleGeneratePrd();
+    }
+  }
+
+  async function downloadPrdWord() {
+    if (!state.prdMarkdown.trim() || busy) return;
+    const version = screenshotUploadVersion.current;
+    setBusy("prd-word");
+    setNotice(null);
+    try {
+      const exportTitle = resolveRequirementTitle(
+        state.title,
+        state.requirement,
+        state.prdMarkdown
+      );
+      const form = new FormData();
+      form.set("title", exportTitle);
+      form.set("markdown", state.prdMarkdown);
+      if (state.flowchartMermaid.trim()) {
+        const flowchartPng =
+          state.flowchartImageDataUrl ||
+          (await renderMermaidToPngDataUrl(state.flowchartMermaid));
+        if (flowchartPng) {
+          form.set("flowchartImage", flowchartPng);
+        }
+      }
+      if (state.selectedScreenshots.length) {
+        form.set(
+          "referenceScreenshots",
+          JSON.stringify(
+            state.selectedScreenshots.map(({ figure, name, previewUrl }) => ({
+              figure,
+              name,
+              dataUrl: previewUrl,
+            }))
+          )
+        );
+        form.set("referenceNotes", state.prototypeDescription);
+      }
+      if (state.prototypeCaptures.length) {
+        form.set(
+          "prototypeCaptures",
+          JSON.stringify(
+            state.prototypeCaptures.map(({ id, title, note, dataUrl }) => ({
+              id,
+              title,
+              note,
+              dataUrl,
+            }))
+          )
+        );
+      }
+      const response = await fetch("/api/workflow/prd/word", { method: "POST", body: form });
+      if (!response.ok) {
+        const error = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(error?.error || "Word 导出失败，请重试");
+      }
+      const file = await response.blob();
+      if (version === screenshotUploadVersion.current) {
+        downloadFile(file, `${exportTitle}.docx`);
+        showInfo("Word 文档已开始下载");
+      }
+    } catch (error) {
+      if (version === screenshotUploadVersion.current) showError(error);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleOpenMarkerPreview(marker: AvailableMarker) {
+    const token = `{{IMAGE:${marker.id}}}`;
+    let src = marker.src;
+    if (!src && marker.isFlowchart && state.flowchartMermaid.trim()) {
+      src = (await renderMermaidToPngDataUrl(state.flowchartMermaid)) || undefined;
+    }
+    if (src) {
+      setPreviewImage({ src, title: marker.label, token });
+    } else if (marker.isFlowchart && state.flowchartHtmlUrl) {
+      window.open(state.flowchartHtmlUrl, "_blank", "noopener,noreferrer");
+    } else {
+      showError("暂无法预览该图片");
+    }
+  }
+
+  async function copyToClipboard(text: string, infoText?: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (infoText) showInfo(infoText);
+      return true;
+    } catch {
+      showError("无法自动写入剪贴板，请手动全选复制");
+      return false;
+    }
+  }
+
+  async function copyPrd() {
+    const ok = await copyToClipboard(state.prdMarkdown);
+    if (!ok) return;
+    setCopiedPrd(true);
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => setCopiedPrd(false), 2000);
+  }
+
+  function downloadFile(file: Blob, filename: string) {
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function downloadPrd() {
+    const exportTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      state.prdMarkdown
+    );
+    const file = new Blob([state.prdMarkdown], { type: "text/markdown;charset=utf-8" });
+    downloadFile(file, `${exportTitle}.md`);
+  }
+
+  function persistPoolSnapshot(snapshot: WorkflowState) {
+    const fingerprint = getWorkflowContentFingerprint(snapshot);
+    lastPoolSnapshotRef.current = fingerprint;
+    saveWorkbenchDraft(snapshot, DEFAULT_TITLE, fingerprint);
+  }
+
+  async function suspendCurrentStateToPool(): Promise<RequirementPoolMeta> {
+    const resolvedTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      state.prdMarkdown
+    );
+    const res = await fetch("/api/pool", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: state.poolId || undefined,
+        title: resolvedTitle,
+        status: "suspended",
+        snapshot: state,
+        unlockedSteps,
+      }),
+    });
+    const json = (await res.json()) as { meta?: RequirementPoolMeta; error?: string };
+    if (!res.ok || !json.meta) {
+      throw new Error(json.error || "挂起需求失败");
+    }
+    const savedMeta = json.meta;
+    persistPoolSnapshot({ ...state, poolId: savedMeta.id });
+    setState((prev) => ({ ...prev, poolId: savedMeta.id }));
+    setPoolItems((prev) => [
+      savedMeta,
+      ...prev.filter((item) => item.id !== savedMeta.id),
+    ]);
+    return savedMeta;
+  }
+
+  async function handleSuspendCurrent() {
+    if (!hasUnsavedWork || busy) return;
+    setBusy("pool-suspend");
+    setNotice(null);
+    try {
+      const saved = await suspendCurrentStateToPool();
+      performResetWorkbench();
+      showInfo(`已将「${saved.title}」挂起至需求池`);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleCompleteCurrent() {
+    if (!hasUnsavedWork || busy) return;
+    setBusy("complete");
+    setNotice(null);
+    try {
+      const completedTitle = resolveRequirementTitle(
+        state.title,
+        state.requirement,
+        state.prdMarkdown
+      );
+      const doneNotes: string[] = [];
+
+      // 1. Sync latest PRD into history if generated
+      if (state.prdMarkdown.trim()) {
+        const historyKey = `${state.historyId}::${completedTitle}::${state.prdMarkdown}`;
+        if (!(state.historyId && historyKey === lastSyncedHistoryRef.current)) {
+          const saved = await savePrdToHistory({
+            id: state.historyId || undefined,
+            title: state.title,
+            requirement: state.requirement,
+            prdMarkdown: state.prdMarkdown,
+            markers: availableMarkers,
+            flowchartMermaid: state.flowchartMermaid,
+            version: screenshotUploadVersion.current,
+            trackSaveStatus: true,
+          });
+          if (!saved) {
+            throw new Error("保存 PRD 到历史记录失败，请稍后重试");
+          }
+        }
+        doneNotes.push("已存历史记录");
+
+        // 2. Auto-archive PRD to local knowledge base if enabled & configured
+        const archiveDir = config.prdArchiveDir.trim();
+        const shouldArchive =
+          Boolean(archiveDir) && (state.archivePrdOnComplete ?? true);
+        if (shouldArchive) {
+          const archiveTitle =
+            state.title.trim() ||
+            resolveRequirementTitle("", state.requirement, state.prdMarkdown);
+          const archiveKey = `${archiveDir}::${archiveTitle}::${state.prdMarkdown}`;
+          if (lastArchivedPrdRef.current === archiveKey) {
+            doneNotes.push("已沉淀到知识库");
+          } else {
+            const res = await fetch("/api/workflow/prd/archive", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                title: archiveTitle,
+                prdMarkdown: state.prdMarkdown,
+              }),
+            });
+            const json = (await res.json().catch(() => null)) as {
+              fileName?: string;
+              error?: string;
+            } | null;
+            if (!res.ok) {
+              throw new Error(json?.error || "PRD 自动沉淀到知识库失败");
+            }
+            lastArchivedPrdRef.current = archiveKey;
+            doneNotes.push(
+              json?.fileName ? `已沉淀 ${json.fileName}` : "已沉淀到知识库"
+            );
+          }
+        }
+      }
+
+      // 3. Remove from requirement pool if loaded from pool
+      if (state.poolId) {
+        const poolId = state.poolId;
+        const res = await fetch(`/api/pool/${encodeURIComponent(poolId)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok && res.status !== 404) {
+          const json = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(json?.error || "从需求池移除失败");
+        }
+        setPoolItems((prev) => prev.filter((item) => item.id !== poolId));
+        doneNotes.push("已移出需求池");
+      }
+
+      // 4. Enter next blank requirement (Step 1)
+      performResetWorkbench();
+      showInfo(
+        `已完结「${completedTitle}」${
+          doneNotes.length > 0 ? `（${doneNotes.join("，")}）` : ""
+        }，可开始下一个需求`
+      );
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleLoadFromPool(
+    target: RequirementPoolMeta,
+    mode: "direct" | "suspend-first" | "overwrite"
+  ) {
+    setBusy("pool-load");
+    setNotice(null);
+    try {
+      let suspendedTitle = "";
+      if (mode === "suspend-first" && hasUnsavedWork) {
+        const saved = await suspendCurrentStateToPool();
+        suspendedTitle = saved.title;
+      }
+
+      const res = await fetch(`/api/pool/${encodeURIComponent(target.id)}`);
+      const json = (await res.json()) as {
+        record?: RequirementPoolRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.record) {
+        throw new Error(json.error || "读取需求失败");
+      }
+      const record = json.record;
+
+      recognitionRef.current?.stop();
+      setExpandedModule(null);
+      screenshotUploadVersion.current += 1;
+
+      if (record.snapshot) {
+        const restored = hydrateWorkflowState(record.snapshot, {
+          ...createInitialState(),
+          title: record.title,
+          poolId: record.id,
+        });
+        const finalState: WorkflowState = {
+          ...restored,
+          title: restored.title.trim() ? restored.title : record.title,
+          poolId: record.id,
+        };
+        const unlocked = new Set<WorkflowStep>([1, finalState.currentStep]);
+        for (const s of record.unlockedSteps) unlocked.add(s);
+        if (finalState.flowchartMermaid.trim()) unlocked.add(2);
+        if (finalState.prototypeHtml.trim() || finalState.selectedScreenshots.length > 0) {
+          unlocked.add(3);
+        }
+        if (finalState.prdMarkdown.trim()) unlocked.add(4);
+
+        const maxFigure = finalState.selectedScreenshots.reduce(
+          (max, item) => Math.max(max, item.figure),
+          0
+        );
+        nextScreenshotNumber.current = maxFigure + 1;
+        persistPoolSnapshot(finalState);
+        lastArchivedPrdRef.current = "";
+        if (finalState.historyId && finalState.prdMarkdown.trim()) {
+          const syncedTitle = resolveRequirementTitle(
+            finalState.title,
+            finalState.requirement,
+            finalState.prdMarkdown
+          );
+          lastSyncedHistoryRef.current = `${finalState.historyId}::${syncedTitle}::${finalState.prdMarkdown}`;
+        } else {
+          lastSyncedHistoryRef.current = "";
+        }
+
+        setState(finalState);
+        setUnlockedSteps(Array.from(unlocked));
+      } else {
+        const freshState: WorkflowState = {
+          ...createInitialState(),
+          title: record.title,
+          poolId: record.id,
+        };
+        nextScreenshotNumber.current = 1;
+        persistPoolSnapshot(freshState);
+        lastSyncedHistoryRef.current = "";
+        lastArchivedPrdRef.current = "";
+        setState(freshState);
+        setUnlockedSteps([1]);
+      }
+
+      setPoolOpen(false);
+      showInfo(
+        suspendedTitle
+          ? `已先挂起「${suspendedTitle}」，并读取「${record.title}」`
+          : `已读取需求「${record.title}」`
+      );
+    } catch (err) {
+      throw err;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handlePoolCreated(meta: RequirementPoolMeta) {
+    setPoolItems((prev) => [meta, ...prev.filter((item) => item.id !== meta.id)]);
+  }
+
+  function handlePoolDeleted(deletedId: string) {
+    setPoolItems((prev) => prev.filter((item) => item.id !== deletedId));
+    setState((prev) => {
+      if (prev.poolId !== deletedId) return prev;
+      lastPoolSnapshotRef.current = "";
+      return { ...prev, poolId: "" };
+    });
+  }
+
+  function performResetWorkbench() {
+    clearWorkbenchDraft();
+    lastSyncedHistoryRef.current = "";
+    lastArchivedPrdRef.current = "";
+    lastPoolSnapshotRef.current = "";
+    setPrdSaveStatus("idle");
+    setState(createInitialState());
+    setUnlockedSteps([1]);
+    screenshotUploadVersion.current += 1;
+    nextScreenshotNumber.current = 1;
+    setExpandedModule(null);
+    setConfirmResetOpen(false);
+    recognitionRef.current?.stop();
+    setNotice(null);
+  }
+
+  async function handleSuspendAndReset() {
+    if (!hasUnsavedWork || busy) return;
+    setBusy("pool-suspend");
+    setNotice(null);
+    try {
+      const saved = await suspendCurrentStateToPool();
+      performResetWorkbench();
+      showInfo(`已先挂起「${saved.title}」至需求池，并新建需求`);
+    } catch (err) {
+      setConfirmResetOpen(false);
+      showError(err);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function handleRequestReset() {
+    if (!hasUnsavedWork) {
+      performResetWorkbench();
+      return;
+    }
+    if (!hasUnsuspendedWork) {
+      performResetWorkbench();
+      showInfo("已新建空白需求（原需求保留在需求池中）");
+      return;
+    }
+    setConfirmResetOpen(true);
+  }
+
+  function toggleExpand(moduleId: string) {
+    setExpandedModule((prev) => (prev === moduleId ? null : moduleId));
+  }
+
+  function isStepSkipped(step: WorkflowStep) {
+    if (state.currentStep <= step) return false;
+    if (step === 2) return !state.flowchartMermaid.trim();
+    if (step === 3) {
+      return !state.prototypeHtml.trim() && state.selectedScreenshots.length === 0;
+    }
+    return false;
+  }
+
+  const progressPct = (state.currentStep / STEPS.length) * 100;
+  const agentLocked = configLoaded && !config.agentReady;
+
+  return (
+    <div className="ambra-workbench relative flex min-h-screen flex-col text-[#18181b] antialiased selection:bg-black/12 selection:text-[#18181b]">
+      {/* Deeper misty-slate ambient canvas so frosted-glass cards & translucency visibly pop */}
+      <div
+        aria-hidden="true"
+        className="ambra-backdrop pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      >
+        <div className="ambra-arc-1 absolute -top-24 left-[8%] h-[420px] w-[720px] -rotate-12 rounded-full blur-3xl" />
+        <div className="ambra-arc-2 absolute top-[28%] right-[6%] h-[460px] w-[520px] rounded-full blur-3xl" />
+        <div className="ambra-arc-3 absolute -bottom-28 left-[18%] h-[440px] w-[760px] rotate-6 rounded-full blur-3xl" />
+      </div>
+
+      {/* Top 2px subtle progress bar */}
+      <div className="fixed top-0 right-0 left-0 z-50 h-0.5 bg-black/[0.06]">
+        <div
+          className="h-full bg-gradient-to-r from-[#71717a] via-[#27272a] to-[#09090b] shadow-[0_0_10px_rgba(15,23,42,0.2)] transition-all duration-500"
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+
+      {/* Main Content with generous top whitespace and split top navigation */}
+      <main className="relative z-10 mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col px-4 pt-14 pb-20 sm:px-6 sm:pt-20 lg:pt-24">
+        {/* Top Split Row: Left = 4-Step Flow Card, Right = Two Independent Utility Cards */}
+        <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-stretch">
+          <div className="min-w-0 flex-1">
+            <LiquidStepper
+              steps={STEPS.map((s) => ({
+                ...s,
+                disabled: !configLoaded || agentLocked || !isStepUnlocked(s.step),
+                skipped: isStepSkipped(s.step),
+              }))}
+              currentStep={state.currentStep}
+              onSelect={(step) => {
+                if (!configLoaded || agentLocked) return;
+                if (isStepUnlocked(step)) {
+                  setState((prev) => ({ ...prev, currentStep: step }));
+                }
+              }}
+            />
+          </div>
+
+          {/* Right Split Cards: [新建 & 挂起 & 完结] + [历史记录 & 需求池 & 设置 & 主页] */}
+          <div className="flex shrink-0 items-stretch gap-3">
+            {/* Card 1: New, Suspend & Complete */}
+            <div
+              aria-label="当前需求操作"
+              className="flex flex-1 items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl lg:flex-none"
+              style={{
+                boxShadow:
+                  "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleRequestReset}
+                disabled={!configLoaded || agentLocked || Boolean(busy)}
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/90 bg-white/75 px-3 text-xs font-semibold text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45 lg:flex-none"
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                <span>新建</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSuspendCurrent()}
+                disabled={!configLoaded || agentLocked || !hasUnsavedWork || Boolean(busy)}
+                title={hasUnsavedWork ? "挂起当前需求至需求池" : "当前暂无可挂起的内容"}
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/90 bg-white/75 px-3 text-xs font-semibold text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45 lg:flex-none"
+              >
+                {busy === "pool-suspend" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#52525b]" />
+                ) : (
+                  <PauseCircle className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                )}
+                <span>挂起</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCompleteCurrent()}
+                disabled={!configLoaded || agentLocked || !hasUnsavedWork || Boolean(busy)}
+                title={
+                  !hasUnsavedWork
+                    ? "当前暂无可完结的需求"
+                    : state.prdMarkdown.trim() &&
+                        Boolean(config.prdArchiveDir.trim()) &&
+                        (state.archivePrdOnComplete ?? true)
+                      ? "完结当前需求（自动保存历史并沉淀 PRD 到知识库），进入下一个需求"
+                      : "完结当前需求，进入下一个需求"
+                }
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-emerald-200/90 bg-emerald-50/85 px-3 text-xs font-semibold text-emerald-800 shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-emerald-100/80 disabled:cursor-not-allowed disabled:border-white/90 disabled:bg-white/75 disabled:text-[#18181b] disabled:opacity-45 lg:flex-none"
+              >
+                {busy === "complete" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>完结</span>
+              </button>
+            </div>
+
+            {/* Card 2: History & Requirement Pool */}
+            <div
+              aria-label="记录与需求池"
+              className="flex shrink-0 items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl"
+              style={{
+                boxShadow:
+                  "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleOpenHistory}
+                disabled={!configLoaded || agentLocked}
+                aria-label={
+                  unreadHistoryCount > 0
+                    ? `历史需求文档（${unreadHistoryCount} 条新记录）`
+                    : "历史需求文档"
+                }
+                title="历史需求文档"
+                className="relative flex h-10 w-10 items-center justify-center rounded-[9px] border border-white/90 bg-white/75 text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <History className="h-4 w-4 text-[#52525b]" />
+                {unreadHistoryCount > 0 && (
+                  <span className="pointer-events-none absolute -top-1.5 -right-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold leading-none text-white shadow-[0_2px_6px_rgba(239,68,68,0.45)] ring-2 ring-white">
+                    {unreadHistoryCount > 99 ? "99+" : unreadHistoryCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPoolOpen(true)}
+                disabled={!configLoaded || agentLocked}
+                aria-label={
+                  poolItems.length > 0 ? `需求池（${poolItems.length} 条）` : "需求池"
+                }
+                title="需求池"
+                className="relative flex h-10 w-10 items-center justify-center rounded-[9px] border border-white/90 bg-white/75 text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Inbox className="h-4 w-4 text-[#52525b]" />
+                {poolItems.length > 0 && (
+                  <span className="pointer-events-none absolute -top-1.5 -right-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#18181b] px-1 text-[10px] font-semibold leading-none text-white shadow-sm ring-2 ring-white">
+                    {poolItems.length > 99 ? "99+" : poolItems.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => openSettings("agents")}
+                aria-label="设置"
+                title="设置"
+                className="relative flex h-10 w-10 items-center justify-center rounded-[9px] border border-white/90 bg-white/75 text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white"
+              >
+                <Settings className="h-4 w-4 text-[#52525b]" />
+              </button>
+              <Link
+                href="/"
+                aria-label="返回主页"
+                title="返回主页"
+                className="relative flex h-10 w-10 items-center justify-center rounded-[9px] border border-white/90 bg-white/75 text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white"
+              >
+                <Home className="h-4 w-4 text-[#52525b]" />
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        {notice && (
+          <div
+            className={`mb-5 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border px-4 py-3 text-sm backdrop-blur-xl ${
+              notice.type === "error"
+                ? "border-red-300/80 bg-red-50/85 text-red-800"
+                : notice.text.includes("⚠️")
+                  ? "border-amber-300/80 bg-amber-50/85 text-amber-900"
+                  : "border-white/85 bg-white/75 text-[#18181b]"
+            }`}
+            style={{ boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)" }}
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="mac-btn-subtle px-3 py-1"
+            >
+              关闭
+            </button>
+          </div>
+        )}
+
+            {!configLoaded ? (
+              <div className="flex flex-1 items-center justify-center py-24 text-sm text-[#71717a]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <span>正在检查本地代理配置...</span>
+              </div>
+            ) : agentLocked ? (
+              <div className="flex flex-1 items-center justify-center py-12 sm:py-20">
+                <div
+                  className="w-full max-w-lg rounded-[24px] border border-white/85 bg-white/70 p-8 text-center backdrop-blur-2xl"
+                  style={{
+                    boxShadow:
+                      "inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 20px 50px rgba(15, 23, 42, 0.08)",
+                  }}
+                >
+                  <div className="mx-auto mb-5 flex items-center justify-center gap-2.5">
+                    <AgentLogo agentId="codex" className="h-10 w-10" />
+                    <AgentLogo agentId="qoderclicn" className="h-10 w-10" />
+                    <AgentLogo agentId="antigravity" className="h-10 w-10" />
+                    <AgentLogo agentId="codebuddy" className="h-10 w-10" />
+                  </div>
+                  <h2 className="text-xl font-semibold tracking-tight text-[#18181b]">
+                    请先配置本地 AI 代理 CLI
+                  </h2>
+                  <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[#52525b]">
+                    当前尚未绑定可用的代理 CLI，其他工作台功能暂不可用。打开设置并选择任意已安装的代理（未安装可按指引安装后选用）即可开始使用。
+                  </p>
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => openSettings("agents")}
+                      className="mac-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+                    >
+                      <Settings className="h-4 w-4" />
+                      <span>前往设置配置代理</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+            {/* STEP 1 */}
+            {state.currentStep === 1 && (
+              <Step1Requirement
+                title={state.title}
+                onTitleChange={(title) => setState((prev) => ({ ...prev, title }))}
+                requirement={state.requirement}
+                onRequirementChange={(requirement) =>
+                  setState((prev) => ({ ...prev, requirement }))
+                }
+                renderPromptActions={renderPromptActions}
+                enableCodeMatch={state.enableCodeMatch}
+                knowledgeConnected={config.knowledgeConnected}
+                codeMatch={codeMatch}
+                needsCodeConnection={needsCodeConnection}
+                onToggleCodeMatch={handleToggleCodeMatch}
+                onOpenKnowledgeSettings={() => openSettings("knowledge")}
+                onAnalyzeCode={() => void handleAnalyzeCode()}
+                enableLocalKnowledge={enableLocalKnowledge}
+                localKnowledgeDir={config.localKnowledgeDir}
+                localKnowledgeMatch={localKnowledgeMatch}
+                needsLocalKnowledgeDir={needsLocalKnowledgeDir}
+                onToggleLocalKnowledge={handleToggleLocalKnowledge}
+                onOpenLocalKbSettings={() => openSettings("local-kb")}
+                onSearchLocalKnowledge={() => void handleSearchLocalKnowledge()}
+                clarification={clarification}
+                clarificationStale={clarificationStale}
+                onClarify={() => void handleClarifyRequirement()}
+                onResetClarification={() =>
+                  setState((prev) => ({ ...prev, clarification: null }))
+                }
+                onUpdateAnswer={handleUpdateClarificationAnswer}
+                onGenerateFlowchart={() => void handleGenerateFlowchart(false)}
+                onJumpToPrototype={enterStep3}
+                onJumpToPrd={enterStep4AndMaybeGenerate}
+                busy={busy}
+                listening={listening}
+              />
+            )}
+
+            {/* STEP 2 */}
+            {state.currentStep === 2 && (
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                {expandedModule !== "step2-viewer" && (
+                  <div className="space-y-5 lg:col-span-5">
+                    <div
+                      onPointerMove={handleCardLightMove}
+                      className="mac-card ambra-light-card p-5 sm:p-6"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="flowchart-feedback"
+                          className="text-sm font-semibold text-[#18181b]"
+                        >
+                          {state.flowchartMermaid ? "调整业务流程图" : "生成业务流程图"}
+                        </label>
+                      </div>
+
+                      {state.flowchartMermaid ? (
+                        <div>
+                          <div className="mac-input-shell mt-3">
+                            <textarea
+                              id="flowchart-feedback"
+                              rows={4}
+                              value={state.flowchartFeedback}
+                              onChange={(event) => {
+                                const flowchartFeedback = event.target.value;
+                                setState((prev) => ({ ...prev, flowchartFeedback }));
+                              }}
+                              placeholder="输入修改意见，例如：增加审批驳回分支"
+                              className="block w-full resize-y rounded-t-2xl bg-transparent p-4 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
+                            />
+                            <div className="flex justify-end border-t border-black/[0.08] px-3 py-2.5">
+                              {renderPromptActions("flowchartFeedback")}
+                            </div>
+                          </div>
+
+                          {state.flowchartHistory.length > 0 && (
+                            <div className="ambra-dark-card mt-4 space-y-2 p-4">
+                              <div className="text-xs font-semibold text-white">
+                                调整记录 ({state.flowchartHistory.length} 次)
+                              </div>
+                              <div className="max-h-32 space-y-1.5 overflow-y-auto text-xs">
+                                {state.flowchartHistory.map((item) => (
+                                  <div
+                                    key={item.round}
+                                    className="flex items-start justify-between gap-2 text-zinc-200"
+                                  >
+                                    <span>
+                                      <span className="font-mono text-zinc-400">
+                                        第{item.round}次：
+                                      </span>
+                                      {item.note}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[11px] text-zinc-400">
+                                      {item.time}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="mt-3 text-xs leading-relaxed text-[#52525b]">
+                          当前尚未生成流程图。点击下方按钮将结合你的需求与澄清问答自动绘制；如果不需要流程图，也可以直接进入原型或 PRD 步骤。
+                        </p>
+                      )}
+
+                      <div className="mt-4 flex justify-end border-t border-black/[0.08] pt-4">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleGenerateFlowchart(
+                              Boolean(state.flowchartMermaid && state.flowchartFeedback.trim())
+                            )
+                          }
+                          disabled={Boolean(busy || listening || !state.requirement.trim())}
+                          className="mac-btn-primary px-5 py-2.5"
+                        >
+                          {busy === "flowchart" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                          {busy === "flowchart"
+                            ? "正在生成流程图"
+                            : state.flowchartMermaid
+                              ? "更新流程图"
+                              : "生成流程图"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Standalone Next Step Selection Card — unified with Step 1 */}
+                    <div
+                      onPointerMove={handleCardLightMove}
+                      className="mac-card ambra-light-card p-5 sm:p-6"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold text-[#18181b]">选择下一步</h2>
+                        <span className="text-xs text-[#52525b]">确认流程图后继续</span>
+                      </div>
+
+                      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={enterStep3}
+                          disabled={Boolean(busy || listening)}
+                          className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#18181b] text-white">
+                              <Layout className="h-4 w-4" />
+                            </span>
+                            <ArrowRight className="h-4 w-4 text-[#71717a] transition group-hover:translate-x-0.5 group-hover:text-[#18181b]" />
+                          </div>
+                          <div>
+                            <div className="text-[13.5px] font-semibold text-[#18181b]">
+                              生成交互原型
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed text-[#52525b]">
+                              基于当前流程图继续生成可点击的交互原型
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={enterStep4AndMaybeGenerate}
+                          disabled={Boolean(busy || listening)}
+                          className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#18181b] text-white">
+                              <FileText className="h-4 w-4" />
+                            </span>
+                            <ArrowRight className="h-4 w-4 text-[#71717a] transition group-hover:translate-x-0.5 group-hover:text-[#18181b]" />
+                          </div>
+                          <div>
+                            <div className="text-[13.5px] font-semibold text-[#18181b]">
+                              直接生成 PRD
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed text-[#52525b]">
+                              跳过交互原型，直接带入流程图输出规范 PRD
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={`flex min-w-0 flex-col ${
+                    expandedModule === "step2-viewer"
+                      ? "ambra-expand-enter min-h-[75vh] lg:col-span-12"
+                      : "min-h-[560px] lg:col-span-7"
+                  }`}
+                >
+                  <div className="flex-1">
+                    <MermaidViewer
+                      code={state.flowchartMermaid}
+                      imageDataUrl={state.flowchartImageDataUrl}
+                      htmlUrl={state.flowchartHtmlUrl}
+                      interactive
+                      headerAction={
+                        <ExpandToggleButton
+                          expanded={expandedModule === "step2-viewer"}
+                          onToggle={() => toggleExpand("step2-viewer")}
+                          label="流程图实时预览"
+                        />
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 3 */}
+            {state.currentStep === 3 && (
+              <Step3Prototype
+                requirement={state.requirement}
+                flowchartMermaid={state.flowchartMermaid}
+                selectedScreenshots={state.selectedScreenshots}
+                prototypeHtml={state.prototypeHtml}
+                prototypePreviewUrl={state.prototypePreviewUrl}
+                prototypeCaptures={state.prototypeCaptures}
+                prototypeDescription={state.prototypeDescription}
+                prototypeEditPrompt={state.prototypeEditPrompt}
+                busy={busy}
+                expandedModule={expandedModule}
+                onToggleExpand={toggleExpand}
+                onAddScreenshots={(files, pasted) => void addScreenshots(files, pasted)}
+                onRemoveScreenshot={(id) =>
+                  setState((prev) => ({
+                    ...prev,
+                    selectedScreenshots: prev.selectedScreenshots.filter((img) => img.id !== id),
+                  }))
+                }
+                onDescriptionChange={(prototypeDescription) =>
+                  setState((prev) => ({ ...prev, prototypeDescription }))
+                }
+                onEditPromptChange={(prototypeEditPrompt) =>
+                  setState((prev) => ({ ...prev, prototypeEditPrompt }))
+                }
+                onGeneratePrototype={() => void handleGeneratePrototype()}
+                onClearPrototype={handleClearPrototype}
+                onRecapturePrototype={() => void handleRecapturePrototype()}
+                onUpdateCapture={handleUpdateCapture}
+                onRemoveCapture={(id) =>
+                  setState((prev) => ({
+                    ...prev,
+                    prototypeCaptures: prev.prototypeCaptures.filter((c) => c.id !== id),
+                  }))
+                }
+                onNextToPrd={enterStep4AndMaybeGenerate}
+              />
+            )}
+
+            {/* STEP 4 */}
+            {state.currentStep === 4 && (
+              <Step4Prd
+                prdMarkdown={state.prdMarkdown}
+                availableMarkers={availableMarkers}
+                contextSummary={contextSummary}
+                busy={busy}
+                copiedPrd={copiedPrd}
+                expandedModule={expandedModule}
+                onToggleExpand={toggleExpand}
+                onGeneratePrd={() => void handleGeneratePrd()}
+                onPrdChange={(prdMarkdown) => {
+                  setPrdSaveStatus("dirty");
+                  setState((prev) => ({ ...prev, prdMarkdown }));
+                }}
+                onCopyPrd={() => void copyPrd()}
+                onDownloadMd={downloadPrd}
+                onDownloadWord={() => void downloadPrdWord()}
+                archiveOnComplete={
+                  Boolean(config.prdArchiveDir.trim()) &&
+                  (state.archivePrdOnComplete ?? true)
+                }
+                onToggleArchiveOnComplete={handleToggleArchiveOnComplete}
+                prdArchiveDir={config.prdArchiveDir}
+                onOpenMarkerPreview={(marker) => void handleOpenMarkerPreview(marker)}
+                prdSaveStatus={prdSaveStatus}
+                onSavePrdNow={handleSavePrdNow}
+                prdReviewRounds={state.prdReviewRounds ?? []}
+                onReviewPrd={() => void handleReviewPrd()}
+                onToggleReviewIssueResolved={handleToggleReviewIssueResolved}
+                prdGateRounds={state.prdGateRounds ?? []}
+                onGateReviewPrd={() => void handleGateReviewPrd()}
+                onToggleGateIssueResolved={handleToggleGateIssueResolved}
+              />
+            )}
+              </>
+            )}
+          </main>
+
+      {/* Independent Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        knowledgeConnected={config.knowledgeConnected}
+        knowledgeSpaceId={config.knowledgeSpaceId}
+        knowledgeApiKeyMasked={config.knowledgeApiKeyMasked}
+        knowledgeRepoCount={config.knowledgeRepoCount}
+        localKnowledgeDir={config.localKnowledgeDir}
+        prdArchiveDir={config.prdArchiveDir}
+        onClose={() => setSettingsOpen(false)}
+        onAgentChange={(selectedAgentId, agentReady) => {
+          setConfig((prev) => ({ ...prev, selectedAgentId, agentReady }));
+        }}
+        onConnectKnowledge={handleConnectKnowledge}
+        onDisconnectKnowledge={handleDisconnectKnowledge}
+        onSaveLocalDirs={handleSaveLocalDirs}
+      />
+
+      {/* PRD History Modal */}
+      <PrdHistoryModal
+        open={historyOpen}
+        items={historyItems}
+        loadingList={loadingHistory}
+        blockEscape={Boolean(previewImage)}
+        onClose={() => setHistoryOpen(false)}
+        onRefresh={() => void refreshHistoryList()}
+        onUpdated={handleHistoryUpdated}
+        onDeleted={handleHistoryDeleted}
+        onPreviewImage={(img) => setPreviewImage(img)}
+      />
+
+      {/* Requirement Pool Modal */}
+      <RequirementPoolModal
+        open={poolOpen}
+        items={poolItems}
+        loadingList={loadingPool}
+        activePoolId={state.poolId}
+        hasUnsuspendedWork={hasUnsuspendedWork}
+        currentWorkLabel={currentWorkLabel}
+        busy={Boolean(busy)}
+        onClose={() => setPoolOpen(false)}
+        onRefresh={() => void refreshPoolList()}
+        onCreated={handlePoolCreated}
+        onDeleted={handlePoolDeleted}
+        onLoadItem={handleLoadFromPool}
+      />
+
+      {/* Image Preview Modal */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="mac-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-black/[0.08] px-5 py-3.5">
+              <span className="truncate text-sm font-semibold text-[#18181b]">
+                {previewImage.title}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyToClipboard(
+                      previewImage.token,
+                      `已复制图片占位标记 ${previewImage.token}`
+                    );
+                  }}
+                  className="mac-btn-subtle px-3 py-1.5"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制标记
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="mac-btn-icon p-1.5"
+                  aria-label="关闭预览"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-white p-4">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImage.src}
+                alt={previewImage.title}
+                className="mx-auto max-h-[75vh] w-auto max-w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Confirmation Modal */}
+      {confirmResetOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
+          onClick={() => {
+            if (!busy) setConfirmResetOpen(false);
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="reset-confirm-title"
+            className="mac-modal w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="reset-confirm-title" className="text-base font-semibold text-[#18181b]">
+              当前需求尚未挂起
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#52525b]">
+              工作台正在推进「{currentWorkLabel}」。新建需求前，你可以先将其挂起至需求池，或直接覆盖清空当前进度。
+            </p>
+            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setConfirmResetOpen(false)}
+                disabled={Boolean(busy)}
+                className="mac-btn-secondary px-3.5 py-2 text-xs"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={performResetWorkbench}
+                disabled={Boolean(busy)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-45"
+              >
+                直接覆盖新建
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSuspendAndReset()}
+                disabled={Boolean(busy)}
+                className="mac-btn-primary px-3.5 py-2 text-xs"
+              >
+                {busy === "pool-suspend" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <PauseCircle className="h-3.5 w-3.5" />
+                )}
+                先挂起并新建
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

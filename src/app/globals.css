@@ -1,0 +1,410 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family:
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    @apply bg-[#11151d] text-[#f5f5f7] antialiased;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* macOS-inspired dark glass surfaces, readable inset fields & unified buttons */
+@layer components {
+  .mac-card {
+    @apply rounded-2xl border border-white/[0.11] bg-[#1a212e]/78 backdrop-blur-2xl;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 12px 36px rgba(0, 0, 0, 0.28);
+  }
+
+  .mac-subcard {
+    @apply rounded-xl border border-white/[0.09] bg-white/[0.045];
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .mac-modal {
+    @apply rounded-2xl border border-white/[0.14] bg-[#1c2330]/95 text-[#f5f5f7] backdrop-blur-2xl;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 28px 80px rgba(0, 0, 0, 0.62);
+  }
+
+  .mac-input-shell {
+    @apply rounded-xl border border-white/[0.14] bg-[#232b3a]/90 transition-all duration-150;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  }
+  .mac-input-shell:focus-within {
+    @apply border-[#f5d4a9]/70 bg-[#273041];
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.2),
+      0 0 0 3px rgba(245, 212, 169, 0.18);
+  }
+
+  .mac-input {
+    @apply rounded-xl border border-white/[0.14] bg-[#232b3a]/90 text-[#f5f5f7] placeholder:text-white/50 transition-all duration-150 focus:border-[#f5d4a9]/70 focus:bg-[#273041] focus:outline-none;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  }
+  .mac-input:focus {
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.2),
+      0 0 0 3px rgba(245, 212, 169, 0.18);
+  }
+
+  /* Unified macOS buttons */
+  .mac-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-[10px] border border-[#fae6c8]/65 bg-gradient-to-b from-[#f8dfb9] to-[#e9bf86] px-4 py-2 text-xs font-semibold text-[#11151d] transition-all duration-150 hover:brightness-105 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#f5d4a9] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:brightness-100;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 2px 10px rgba(245, 212, 169, 0.22);
+  }
+
+  .mac-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-white/[0.18] bg-white/[0.11] px-4 py-2 text-xs font-medium text-[#f5f5f7] transition-all duration-150 hover:border-white/[0.28] hover:bg-white/[0.18] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#f5d4a9] disabled:cursor-not-allowed disabled:opacity-45;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 1px 3px rgba(0, 0, 0, 0.22);
+  }
+
+  .mac-btn-accent {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-[#7ec4de]/40 bg-[#5ac8fa]/[0.17] px-4 py-2 text-xs font-medium text-[#a6e6ff] transition-all duration-150 hover:border-[#7ec4de]/60 hover:bg-[#5ac8fa]/[0.26] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#7ec4de] disabled:cursor-not-allowed disabled:opacity-45;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 1px 3px rgba(0, 0, 0, 0.2);
+  }
+
+  .mac-btn-subtle {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-white/[0.12] bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-white/85 transition-all duration-150 hover:border-white/[0.22] hover:bg-white/[0.12] hover:text-white active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#f5d4a9] disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .mac-btn-icon {
+    @apply inline-flex items-center justify-center rounded-[10px] border border-white/[0.16] bg-white/[0.10] text-white/85 transition-all duration-150 hover:border-white/[0.26] hover:bg-white/[0.17] hover:text-white active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[#f5d4a9] disabled:cursor-not-allowed disabled:opacity-45;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  /* macOS Segmented Control */
+  .mac-segmented {
+    @apply inline-flex items-center rounded-[11px] border border-white/[0.10] bg-black/28 p-1;
+  }
+
+  .mac-segmented-item {
+    @apply rounded-[8px] px-3.5 py-1.5 text-xs font-medium text-white/68 transition-all duration-150 hover:text-white disabled:opacity-50;
+  }
+
+  .mac-segmented-item-active {
+    @apply rounded-[8px] bg-white/[0.16] px-3.5 py-1.5 text-xs font-medium text-white;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 1px 4px rgba(0, 0, 0, 0.32);
+  }
+
+  /* ========================================================================
+   * Neutral Transparent Frosted-Glass Workbench Theme (scoped to .ambra-workbench
+   * so AppleHelloLanding and /demos/* remain completely untouched)
+   * ======================================================================== */
+  .ambra-workbench {
+    color: #18181b;
+    --ambra-ink: #18181b;
+    --ambra-ink-soft: #52525b;
+    --ambra-ink-muted: #71717a;
+    --ambra-accent: #18181b;
+    --ambra-accent-deep: #09090b;
+  }
+
+  .ambra-backdrop {
+    background: #e7e7e9;
+  }
+
+  .ambra-arc-1 {
+    background: radial-gradient(ellipse 64% 44% at 50% 50%, rgba(255, 255, 255, 0.42) 0%, transparent 72%);
+  }
+
+  .ambra-arc-2 {
+    background: radial-gradient(circle at 50% 50%, rgba(24, 24, 27, 0.03) 0%, transparent 70%);
+  }
+
+  .ambra-arc-3 {
+    background: radial-gradient(ellipse 62% 38% at 50% 50%, rgba(24, 24, 27, 0.025) 0%, transparent 72%);
+  }
+
+  .ambra-workbench .mac-card {
+    position: relative;
+    border-radius: 0.875rem;
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(255, 255, 255, 0.66) 100%
+    );
+    backdrop-filter: blur(28px) saturate(1.5);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 -1px 0 rgba(15, 23, 42, 0.04),
+      0 16px 40px rgba(15, 23, 42, 0.065),
+      0 2px 10px rgba(15, 23, 42, 0.03);
+    transition: border-color 220ms ease, box-shadow 260ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ambra-workbench .ambra-light-card::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    opacity: 0;
+    background: radial-gradient(
+      340px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(255, 255, 255, 0.75) 0%,
+      rgba(255, 255, 255, 0.18) 38%,
+      transparent 72%
+    );
+    transition: opacity 240ms ease;
+    z-index: 0;
+  }
+
+  .ambra-workbench .ambra-light-card:hover::before {
+    opacity: 1;
+  }
+
+  .ambra-workbench .ambra-light-card > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* High-contrast neutral obsidian anchor card */
+  .ambra-workbench .ambra-dark-card {
+    position: relative;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: linear-gradient(150deg, #232327 0%, #141417 100%);
+    color: #f4f4f5;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 16px 36px rgba(15, 23, 42, 0.18);
+  }
+
+  .ambra-workbench .mac-subcard {
+    border-radius: 0.625rem;
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    background: rgba(255, 255, 255, 0.36);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      0 2px 10px rgba(15, 23, 42, 0.03);
+  }
+
+  .ambra-workbench .mac-modal {
+    border-radius: 1rem;
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.88) 0%,
+      rgba(248, 250, 252, 0.82) 100%
+    );
+    color: #18181b;
+    backdrop-filter: blur(32px) saturate(1.5);
+    -webkit-backdrop-filter: blur(32px) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 28px 72px rgba(15, 23, 42, 0.16);
+  }
+
+  .ambra-workbench .mac-input-shell {
+    border-radius: 0.625rem;
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    background: rgba(255, 255, 255, 0.56);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+  }
+
+  .ambra-workbench .mac-input-shell:focus-within {
+    border-color: rgba(24, 24, 27, 0.36);
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.03),
+      0 0 0 3px rgba(24, 24, 27, 0.08);
+  }
+
+  .ambra-workbench .mac-input {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    background: rgba(255, 255, 255, 0.56);
+    color: #18181b;
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .ambra-workbench .mac-input::placeholder {
+    color: #71717a;
+  }
+
+  .ambra-workbench .mac-input:focus {
+    border-color: rgba(24, 24, 27, 0.36);
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.03),
+      0 0 0 3px rgba(24, 24, 27, 0.08);
+  }
+
+  .ambra-workbench .mac-btn-primary {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: linear-gradient(180deg, #27272a 0%, #141417 100%);
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      0 6px 18px rgba(15, 23, 42, 0.18);
+  }
+
+  .ambra-workbench .mac-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 8px 22px rgba(15, 23, 42, 0.24);
+  }
+
+  .ambra-workbench .mac-btn-secondary {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.84);
+    background: rgba(255, 255, 255, 0.56);
+    color: #18181b;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.94),
+      0 3px 10px rgba(15, 23, 42, 0.05);
+  }
+
+  .ambra-workbench .mac-btn-secondary:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.98);
+    background: rgba(255, 255, 255, 0.86);
+  }
+
+  .ambra-workbench .mac-btn-accent {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: rgba(15, 23, 42, 0.06);
+    color: #18181b;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  }
+
+  .ambra-workbench .mac-btn-accent:hover:not(:disabled) {
+    border-color: rgba(15, 23, 42, 0.20);
+    background: rgba(15, 23, 42, 0.11);
+  }
+
+  .ambra-workbench .mac-btn-subtle {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    background: rgba(255, 255, 255, 0.52);
+    color: #3f3f46;
+  }
+
+  .ambra-workbench .mac-btn-subtle:hover:not(:disabled) {
+    border-color: rgba(15, 23, 42, 0.18);
+    background: rgba(255, 255, 255, 0.86);
+    color: #18181b;
+  }
+
+  .ambra-workbench .mac-btn-icon {
+    border-radius: 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.84);
+    background: rgba(255, 255, 255, 0.58);
+    color: #3f3f46;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.94),
+      0 2px 8px rgba(15, 23, 42, 0.05);
+  }
+
+  .ambra-workbench .mac-btn-icon:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.88);
+    color: #18181b;
+  }
+
+  .ambra-workbench .mac-segmented {
+    border-radius: 0.625rem;
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    background: rgba(15, 23, 42, 0.05);
+    padding: 0.25rem;
+  }
+
+  .ambra-workbench .mac-segmented-item {
+    border-radius: 0.4375rem;
+    color: #52525b;
+  }
+
+  .ambra-workbench .mac-segmented-item:hover {
+    color: #18181b;
+  }
+
+  .ambra-workbench .mac-segmented-item-active {
+    border-radius: 0.4375rem;
+    background: rgba(255, 255, 255, 0.88);
+    color: #18181b;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 1),
+      0 2px 8px rgba(15, 23, 42, 0.09);
+  }
+
+  .ambra-expand-enter {
+    animation: ambraExpandIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .ambra-dock-enter {
+    animation: ambraDockUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes ambraExpandIn {
+  from {
+    opacity: 0.5;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ambraDockUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambra-expand-enter,
+  .ambra-dock-enter {
+    animation: none;
+  }
+  .ambra-workbench .ambra-light-card::before {
+    display: none;
+  }
+}
+
+.ambra-workbench ::-webkit-scrollbar-thumb {
+  background: rgba(24, 24, 27, 0.18);
+}
+.ambra-workbench ::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 24, 27, 0.34);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+}

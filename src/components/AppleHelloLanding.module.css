@@ -1,0 +1,149 @@
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  width: 100%;
+  height: 100%;
+  background: #000000;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.helloWrap {
+  width: min(74vw, 680px);
+  aspect-ratio: 470 / 190;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  will-change: opacity;
+}
+
+.playing {
+  animation: helloFadeIn 1.75s cubic-bezier(0.25, 0.1, 0.25, 1) 0.25s forwards;
+}
+
+.helloSvg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  display: block;
+}
+
+/* Crisp core ink stroke with subtle Apple Keynote rose edge-bloom */
+.strokeDraw {
+  fill: none;
+  stroke: #fa77a0;
+  stroke-width: 13.8;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+}
+
+.playing .strokeDraw {
+  animation: helloDraw 1.42s cubic-bezier(0.36, 0.04, 0.22, 1) 0.25s forwards;
+}
+
+@keyframes helloDraw {
+  from {
+    stroke-dashoffset: var(--path-len);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes helloFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.actions {
+  position: fixed;
+  bottom: 36px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.55s ease;
+}
+
+.actionsVisible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.enterBtn {
+  padding: 9px 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 119, 160, 0.45);
+  background: rgba(250, 119, 160, 0.16);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.18s ease, box-shadow 0.2s ease;
+}
+
+.enterBtn:hover {
+  background: rgba(250, 119, 160, 0.28);
+  border-color: rgba(250, 119, 160, 0.72);
+  box-shadow: 0 0 24px rgba(250, 119, 160, 0.28);
+  transform: translateY(-1px);
+}
+
+.enterBtn:active {
+  transform: scale(0.97);
+}
+
+.replayBtn {
+  padding: 9px 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.replayBtn:hover {
+  background: rgba(250, 119, 160, 0.16);
+  border-color: rgba(250, 119, 160, 0.45);
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helloWrap,
+  .playing {
+    opacity: 1;
+    animation: none;
+  }
+  .playing .strokeDraw {
+    animation: none;
+    stroke-dashoffset: 0 !important;
+  }
+}

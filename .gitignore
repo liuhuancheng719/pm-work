@@ -1,0 +1,11 @@
+node_modules/
+.node-runtime/
+.next/
+.next-dev/
+tsconfig.tsbuildinfo
+.workbench-data/
+.env.local
+*.log
+*.zip
+dist-mac/
+.DS_Store
