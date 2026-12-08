@@ -82,6 +82,12 @@ export const POST = withApiLogging("config", async (req: Request) => {
     const updated = await updateConfig((current) => ({
       ...current,
       ...helpdeskPatch,
+      ...(typeof body?.intakeEnabled === "boolean"
+        ? { intakeEnabled: body.intakeEnabled }
+        : {}),
+      ...(typeof body?.lastSeenAppVersion === "string"
+        ? { lastSeenAppVersion: body.lastSeenAppVersion.trim().slice(0, 40) }
+        : {}),
       recentCodeDirs: Array.isArray(body?.recentCodeDirs)
         ? body.recentCodeDirs.filter((dir): dir is string => typeof dir === "string")
         : current.recentCodeDirs,

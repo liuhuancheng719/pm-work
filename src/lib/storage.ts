@@ -143,6 +143,8 @@ function normalizeHelpdeskConfig(config: WorkbenchConfig | Record<string, unknow
   const trim = (value: unknown, fallback = "") =>
     typeof value === "string" ? value.trim() : fallback;
   return {
+    intakeEnabled: typeof config.intakeEnabled === "boolean" ? config.intakeEnabled : true,
+    lastSeenAppVersion: trim(config.lastSeenAppVersion),
     helpdeskApiKey: trim(config.helpdeskApiKey),
     helpdeskPmName: trim(config.helpdeskPmName),
     helpdeskPmId: trim(config.helpdeskPmId),

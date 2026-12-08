@@ -84,6 +84,8 @@ export interface WorkbenchConfig {
   helpdeskMcpUrl?: string;
   recentCodeDirs: string[];
   mcpServers?: McpServerConfig[];
+  intakeEnabled?: boolean;
+  lastSeenAppVersion?: string;
   inboundMcpEnabled?: boolean;
   inboundMcpToken?: string;
   knowledgeSpaceId?: string;
@@ -96,6 +98,8 @@ export interface WorkbenchConfig {
 }
 
 export interface PublicWorkbenchConfig {
+  intakeEnabled: boolean;
+  lastSeenAppVersion: string;
   helpdeskConfigured: boolean;
   helpdeskApiKeyMasked: string;
   helpdeskPmName: string;

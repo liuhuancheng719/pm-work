@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var portMenuItem: NSMenuItem?
     private var updateAccessoryController: NSTitlebarAccessoryViewController?
     private var titlebarUpdateButton: NSButton?
+    private var updateCheckTimer: Timer?
+    private var urlObservation: NSKeyValueObservation?
+    private var isInWorkbench = false
     private let server = ServerController()
     private let updater = UpdateManager()
     private var currentURL: URL?
@@ -44,6 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updateCheckTimer?.invalidate()
+        updateCheckTimer = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
         server.stop()
     }
 
@@ -85,6 +92,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isHidden = true
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            guard let self else { return }
+            let inWorkbench = (webView.url?.path ?? "").hasPrefix("/workbench")
+            DispatchQueue.main.async {
+                self.updateWorkbenchVisibility(inWorkbench)
+            }
+        }
         container.addSubview(webView)
 
         splashView = NSView(frame: container.bounds)
@@ -173,11 +187,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // MARK: - Auto Update & Titlebar Button
 
+    private static let updateCheckIntervalSeconds: TimeInterval = 2 * 60 * 60
+
     private func setupUpdater() {
         updater.onStateChange = { [weak self] state in
             self?.syncUpdateUI(state)
         }
         updater.checkForUpdates(silent: true)
+        updateCheckTimer?.invalidate()
+        updateCheckTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.updateCheckIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
+            self?.updater.checkForUpdates(silent: true)
+        }
+    }
+
+    private func updateWorkbenchVisibility(_ inWorkbench: Bool) {
+        guard isInWorkbench != inWorkbench else { return }
+        isInWorkbench = inWorkbench
+        syncUpdateUI(updater.state)
     }
 
     private func ensureTitlebarUpdateButton() {
@@ -247,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func syncUpdateUI(_ state: AppUpdateState) {
-        if state.hasUpdate {
+        if state.hasUpdate && isInWorkbench {
             ensureTitlebarUpdateButton()
             if state.status == "downloading" {
                 setTitlebarButtonText("更新中 \(Int(state.progress))%", enabled: false)
@@ -303,6 +332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if let url = URL(string: updater.state.releaseUrl) {
                 NSWorkspace.shared.open(url)
             }
+        case "setWorkbenchActive":
+            let active = (body["active"] as? Bool) ?? false
+            updateWorkbenchVisibility(active)
         default:
             break
         }
@@ -326,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             webView.isHidden = false
             splashView.isHidden = true
         }
+        updateWorkbenchVisibility((webView.url?.path ?? "").hasPrefix("/workbench"))
         pushUpdaterStateToWebView(updater.state)
     }
 

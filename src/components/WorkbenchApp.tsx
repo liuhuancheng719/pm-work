@@ -31,6 +31,7 @@ import { MermaidViewer } from "@/components/MermaidViewer";
 import { PrdHistoryModal } from "@/components/PrdHistoryModal";
 import { RequirementPoolModal } from "@/components/RequirementPoolModal";
 import { SettingsModal, type SettingsPatch, type SettingsTab } from "@/components/SettingsModal";
+import { WhatsNewModal } from "@/components/WhatsNewModal";
 import { Step1Requirement } from "@/components/steps/Step1Requirement";
 import { Step3Prototype } from "@/components/steps/Step3Prototype";
 import { Step4Prd } from "@/components/steps/Step4Prd";
@@ -105,6 +106,15 @@ export function WorkbenchApp() {
   const inIntake = workspaceMode === "intake";
 
   useEffect(() => {
+    const bridge = window.webkit?.messageHandlers?.pmWorkUpdater;
+    if (!bridge) return;
+    bridge.postMessage({ action: "setWorkbenchActive", active: true });
+    return () => {
+      bridge.postMessage({ action: "setWorkbenchActive", active: false });
+    };
+  }, []);
+
+  useEffect(() => {
     const readMode = () => setWorkspaceMode(
       new URLSearchParams(window.location.search).get("mode") === "intake" ? "intake" : "workbench"
     );
@@ -114,6 +124,7 @@ export function WorkbenchApp() {
   }, []);
 
   function switchWorkspace(next: WorkspaceMode) {
+    if (next === "intake" && !config.intakeEnabled) return;
     const url = new URL(window.location.href);
     if (next === "intake") url.searchParams.set("mode", "intake");
     else url.searchParams.delete("mode");
@@ -124,6 +135,8 @@ export function WorkbenchApp() {
   const [state, setState] = useState<WorkflowState>(createInitialState);
   const [unlockedSteps, setUnlockedSteps] = useState<WorkflowStep[]>([1]);
   const [config, setConfig] = useState<PublicWorkbenchConfig>({
+    intakeEnabled: true,
+    lastSeenAppVersion: "",
     helpdeskConfigured: false,
     helpdeskApiKeyMasked: "",
     helpdeskPmName: "",
@@ -142,6 +155,15 @@ export function WorkbenchApp() {
     agentReady: false,
   });
   const [configLoaded, setConfigLoaded] = useState(false);
+
+  useEffect(() => {
+    if (configLoaded && !config.intakeEnabled && workspaceMode === "intake") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("mode");
+      window.history.replaceState(window.history.state, "", url);
+      setWorkspaceMode("workbench");
+    }
+  }, [configLoaded, config.intakeEnabled, workspaceMode]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -2089,16 +2111,20 @@ export function WorkbenchApp() {
       <main className={`relative z-10 mx-auto flex w-full min-w-0 max-w-[1680px] flex-1 flex-col px-4 pt-6 sm:px-6 ${inIntake ? "pb-4" : "pb-20"}`}>
         <div className="mb-5 grid grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <nav aria-label="工作模式" className="order-1 inline-flex w-fit items-center gap-1 rounded-full border border-white/80 bg-white/45 p-1 shadow-sm backdrop-blur-xl">
-            {(["intake", "workbench"] as const).map(mode => (
+            {(["intake", "workbench"] as const).map(mode => {
+              const intakeDisabled = mode === "intake" && !config.intakeEnabled;
+              return (
               <button type="button" key={mode} aria-pressed={mode === (workspaceMode ?? "workbench")}
-                disabled={busy === "pool-load"}
-                className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold text-zinc-600 transition hover:bg-white/60 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm"
+                disabled={busy === "pool-load" || intakeDisabled}
+                title={intakeDisabled ? "接单台已在系统设置中关闭" : undefined}
+                className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold text-zinc-600 transition hover:bg-white/60 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
                 onClick={() => switchWorkspace(mode)}>
-                {mode === "intake" ? <>接单台<span aria-label={`处理中 ${intakeCount ?? "加载中"}`}
-                  className="rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-white">{intakeCount ?? "…"}</span></>
+                {mode === "intake" ? <>接单台{config.intakeEnabled && <span aria-label={`处理中 ${intakeCount ?? "加载中"}`}
+                  className="rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-white">{intakeCount ?? "…"}</span>}</>
                   : <>工作台{hasUnsavedWork && <span aria-label="有进行中的草稿" className="size-1.5 rounded-full bg-amber-500" />}</>}
               </button>
-            ))}
+              );
+            })}
           </nav>
           {!inIntake && <div className="order-3 min-w-0">
             <LiquidStepper
@@ -2263,7 +2289,7 @@ export function WorkbenchApp() {
           </div>
         )}
 
-        {workspaceMode !== null && <div hidden={!inIntake}>
+        {workspaceMode !== null && config.intakeEnabled && <div hidden={!inIntake}>
           <IntakeDesk active={inIntake} helpdeskConfigured={config.helpdeskConfigured}
             onActiveCountChange={setIntakeCount} onOpenSettings={openSettings}
             onOpenInWorkbench={openIntakeRecord} onPoolMutated={async () => { await refreshPoolList(); }} />
@@ -2621,6 +2647,22 @@ export function WorkbenchApp() {
         onVerifyMcpServer={handleVerifyMcpServer}
         onDeleteMcpServer={handleDeleteMcpServer}
         onSaveConfig={handleSaveConfig}
+      />
+
+      <WhatsNewModal
+        configLoaded={configLoaded}
+        lastSeenAppVersion={config.lastSeenAppVersion}
+        onMarkVersionSeen={async (version) => {
+          const res = await fetch("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ lastSeenAppVersion: version }),
+          });
+          if (res.ok) {
+            const updated = (await res.json()) as PublicWorkbenchConfig;
+            setConfig(updated);
+          }
+        }}
       />
 
       {/* PRD History Modal */}

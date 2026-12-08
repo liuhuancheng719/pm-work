@@ -79,6 +79,46 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const metaOnly = searchParams.get("meta") === "1";
+  const releaseCurrent = searchParams.get("release") === "current";
+
+  if (releaseCurrent) {
+    const cleanVer = normalizeVersion(currentVersion);
+    const fallbackUrl = repo ? `https://github.com/${repo}/releases` : "";
+    if (!repo) {
+      return NextResponse.json({
+        currentVersion: cleanVer,
+        releaseNotes: "",
+        releaseUrl: fallbackUrl,
+        publishedAt: "",
+      });
+    }
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": `PM-Work/${cleanVer}`,
+    };
+    const fetchRelease = async (endpoint: string): Promise<GitHubReleaseResponse | null> => {
+      try {
+        const res = await fetch(endpoint, {
+          headers,
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) return null;
+        return (await res.json()) as GitHubReleaseResponse;
+      } catch {
+        return null;
+      }
+    };
+    const release =
+      (await fetchRelease(`https://api.github.com/repos/${repo}/releases/tags/v${cleanVer}`)) ||
+      (await fetchRelease(`https://api.github.com/repos/${repo}/releases/tags/${cleanVer}`));
+    return NextResponse.json({
+      currentVersion: cleanVer,
+      releaseNotes: (release?.body || "").trim(),
+      releaseUrl: release?.html_url || fallbackUrl,
+      publishedAt: release?.published_at || "",
+    });
+  }
 
   if (!repo || metaOnly) {
     const payload: AppUpdateInfo = {

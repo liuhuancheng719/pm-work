@@ -60,7 +60,7 @@ type HelpdeskFields = Pick<PublicWorkbenchConfig,
 >;
 
 export type SettingsPatch = Partial<HelpdeskFields> &
-  Pick<WorkbenchConfig, "helpdeskApiKey" | "localKnowledgeDir" | "prdArchiveDir"> &
+  Pick<WorkbenchConfig, "helpdeskApiKey" | "localKnowledgeDir" | "prdArchiveDir" | "intakeEnabled"> &
   { clearHelpdeskApiKey?: boolean };
 
 export interface SettingsModalProps {
@@ -92,6 +92,65 @@ type TestResult =
   | { state: "testing" }
   | { state: "ok"; durationMs: number }
   | { state: "error"; message: string };
+
+function IntakeToggleCard({
+  enabled,
+  onSaveConfig,
+}: {
+  enabled: boolean;
+  onSaveConfig: (patch: SettingsPatch) => Promise<void>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function toggle() {
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSaveConfig({ intakeEnabled: !enabled });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="rounded-2xl border border-black/[0.08] bg-white p-5">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-[#18181b]">启用接单台</h3>
+          <p className="mt-1 text-xs leading-relaxed text-[#71717a]">
+            默认开启。关闭后，顶部导航栏的「接单台」入口将置灰不可点击，设置会持久保存。
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="启用接单台"
+          disabled={saving}
+          onClick={() => void toggle()}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
+            enabled ? "bg-[#18181b]" : "bg-zinc-300"
+          }`}
+        >
+          <span
+            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+              enabled ? "translate-x-6" : "translate-x-1"
+            }`}
+          />
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="mt-2.5 text-xs text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config" | "onSaveConfig">) {
   const [draft, setDraft] = useState<Partial<HelpdeskFields>>({});
@@ -625,9 +684,11 @@ export function SettingsModal({
             >
               <Headset className="h-4 w-4 shrink-0" />
               <span className="flex-1">Helpdesk</span>
-              {config.helpdeskConfigured && (
+              {!config.intakeEnabled ? (
+                <Lock className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
+              ) : config.helpdeskConfigured ? (
                 <span aria-label="已配置" className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              )}
+              ) : null}
             </button>
 
             <button
@@ -1751,11 +1812,36 @@ export function SettingsModal({
                 )}
               </div>
             ) : activeTab === "helpdesk" ? (
-              <HelpdeskForm config={config} onSaveConfig={onSaveConfig} />
+              !config.intakeEnabled ? (
+                <div className="rounded-2xl border border-black/[0.08] bg-[#fafafa] p-7 text-center">
+                  <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-black/[0.08] bg-white text-[#52525b] shadow-xs">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <h3 className="text-sm font-semibold text-[#18181b]">
+                    请先启用接单台
+                  </h3>
+                  <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[#71717a]">
+                    配置 Helpdesk 需要先开启接单台功能。请先前往「通用 → 应用」开启「启用接单台」，再来配置 Helpdesk。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("app")}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-xs font-medium text-white transition hover:bg-[#27272a]"
+                  >
+                    <AppWindow className="h-3.5 w-3.5" />
+                    <span>前往开启接单台</span>
+                  </button>
+                </div>
+              ) : (
+                <HelpdeskForm config={config} onSaveConfig={onSaveConfig} />
+              )
             ) : activeTab === "inbound-mcp" ? (
               <InboundMcpCard />
             ) : (
-              <AppUpdatePanel />
+              <div className="space-y-4">
+                <IntakeToggleCard enabled={config.intakeEnabled} onSaveConfig={onSaveConfig} />
+                <AppUpdatePanel />
+              </div>
             )}
           </div>
         </div>

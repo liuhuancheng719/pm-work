@@ -473,7 +473,7 @@ export function AppleCoverDemo() {
         }`}
       >
         <Link
-          href="/workbench?mode=intake"
+          href="/workbench"
           className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#1d1d1f]/88 px-5 py-2 text-[13px] font-medium text-white shadow-[0_10px_28px_rgba(0,0,0,0.2)] backdrop-blur-xl transition hover:bg-[#1d1d1f] active:scale-[0.98]"
         >
           <span>点击进入</span>
