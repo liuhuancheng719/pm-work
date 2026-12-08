@@ -42,14 +42,17 @@ import {
   PROTOTYPE_IMAGE_TYPES,
 } from "@/lib/prototype-images";
 import {
+  clearServerWorkbenchDraft,
   clearWorkbenchDraft,
   getWorkflowContentFingerprint,
   createInitialState,
+  fetchServerWorkbenchDraft,
   hydrateWorkflowState,
   loadHistoryUnreadCount,
   loadWorkbenchDraft,
   resolveRequirementTitle,
   saveHistoryUnreadCount,
+  saveServerWorkbenchDraft,
   saveWorkbenchDraft,
 } from "@/lib/workbench-draft";
 import { DEFAULT_HELPDESK_MCP_URL, DEFAULT_HELPDESK_STATUS_FILTER } from "@/types/workbench";
@@ -234,65 +237,101 @@ export function WorkbenchApp() {
     state.prdMarkdown
   );
 
-  // Restore local draft on mount
+  // Restore draft on mount (prefer backend file so port changes never lose drafts)
   useEffect(() => {
     setUnreadHistoryCount(loadHistoryUnreadCount());
-    const {
-      state: restoredState,
-      restored,
-      droppedLargeMedia,
-      poolSnapshotFingerprint,
-    } = loadWorkbenchDraft(createInitialState());
-    if (restored) {
-      if (restoredState.poolId) {
-        lastPoolSnapshotRef.current =
-          poolSnapshotFingerprint ?? getWorkflowContentFingerprint(restoredState);
-      }
-      if (restoredState.historyId && restoredState.prdMarkdown.trim()) {
-        const syncedTitle = resolveRequirementTitle(
-          restoredState.title,
-          restoredState.requirement,
-          restoredState.prdMarkdown
-        );
-        lastSyncedHistoryRef.current = `${restoredState.historyId}::${syncedTitle}::${restoredState.prdMarkdown}`;
-      }
-      setState(restoredState);
-      const restoredUnlocked = new Set<WorkflowStep>([1, restoredState.currentStep]);
-      if (restoredState.flowchartMermaid.trim()) restoredUnlocked.add(2);
-      if (restoredState.prototypeHtml.trim() || restoredState.selectedScreenshots.length > 0) {
-        restoredUnlocked.add(3);
-      }
-      if (restoredState.prdMarkdown.trim()) restoredUnlocked.add(4);
-      setUnlockedSteps(Array.from(restoredUnlocked));
-      const maxFigure = restoredState.selectedScreenshots.reduce(
-        (max, item) => Math.max(max, item.figure),
-        0
+    const abort = new AbortController();
+    let cancelled = false;
+
+    (async () => {
+      const serverResult = await fetchServerWorkbenchDraft(
+        createInitialState(),
+        abort.signal
       );
-      nextScreenshotNumber.current = maxFigure + 1;
-      setNotice({
-        type: "info",
-        text: droppedLargeMedia
-          ? "已自动恢复上次草稿的文本进度（大体积截图未缓存在浏览器本地，可按需重新添加）"
-          : "已自动恢复上次未完成的草稿",
-      });
-    }
-    draftHydrated.current = true;
+      if (cancelled) return;
+
+      let result = serverResult;
+      let migratedFromLocal = false;
+      if (!result.restored) {
+        const localResult = loadWorkbenchDraft(createInitialState());
+        if (localResult.restored) {
+          result = localResult;
+          migratedFromLocal = true;
+        }
+      }
+
+      if (result.restored) {
+        const {
+          state: restoredState,
+          droppedLargeMedia,
+          poolSnapshotFingerprint,
+        } = result;
+        if (restoredState.poolId) {
+          lastPoolSnapshotRef.current =
+            poolSnapshotFingerprint ?? getWorkflowContentFingerprint(restoredState);
+        }
+        if (restoredState.historyId && restoredState.prdMarkdown.trim()) {
+          const syncedTitle = resolveRequirementTitle(
+            restoredState.title,
+            restoredState.requirement,
+            restoredState.prdMarkdown
+          );
+          lastSyncedHistoryRef.current = `${restoredState.historyId}::${syncedTitle}::${restoredState.prdMarkdown}`;
+        }
+        setState(restoredState);
+        const restoredUnlocked = new Set<WorkflowStep>([1, restoredState.currentStep]);
+        if (restoredState.flowchartMermaid.trim()) restoredUnlocked.add(2);
+        if (restoredState.prototypeHtml.trim() || restoredState.selectedScreenshots.length > 0) {
+          restoredUnlocked.add(3);
+        }
+        if (restoredState.prdMarkdown.trim()) restoredUnlocked.add(4);
+        setUnlockedSteps(Array.from(restoredUnlocked));
+        const maxFigure = restoredState.selectedScreenshots.reduce(
+          (max, item) => Math.max(max, item.figure),
+          0
+        );
+        nextScreenshotNumber.current = maxFigure + 1;
+        setNotice({
+          type: "info",
+          text: droppedLargeMedia
+            ? "已自动恢复上次草稿的文本进度（大体积截图未缓存在浏览器本地，可按需重新添加）"
+            : "已自动恢复上次未完成的草稿",
+        });
+        if (migratedFromLocal) {
+          void saveServerWorkbenchDraft(
+            restoredState,
+            DEFAULT_TITLE,
+            poolSnapshotFingerprint
+          );
+        }
+      }
+      draftHydrated.current = true;
+    })();
+
+    return () => {
+      cancelled = true;
+      abort.abort();
+    };
   }, []);
 
-  // Auto-save draft (debounced)
+  // Auto-save draft (debounced) to both backend file and localStorage
   useEffect(() => {
     if (!draftHydrated.current) return;
     const poolSnapshotFingerprint = lastPoolSnapshotRef.current;
-    const saveDraft = () => {
+    const saveDraft = (keepalive = false) => {
       if (poolSnapshotFingerprint === lastPoolSnapshotRef.current) {
         saveWorkbenchDraft(state, DEFAULT_TITLE, poolSnapshotFingerprint);
+        void saveServerWorkbenchDraft(state, DEFAULT_TITLE, poolSnapshotFingerprint, {
+          keepalive,
+        });
       }
     };
-    const timer = window.setTimeout(saveDraft, 450);
-    if (state.poolId) window.addEventListener("pagehide", saveDraft);
+    const timer = window.setTimeout(() => saveDraft(false), 450);
+    const onPageHide = () => saveDraft(true);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener("pagehide", saveDraft);
+      window.removeEventListener("pagehide", onPageHide);
     };
   }, [state]);
 
@@ -1673,6 +1712,7 @@ export function WorkbenchApp() {
     const fingerprint = getWorkflowContentFingerprint(snapshot);
     lastPoolSnapshotRef.current = fingerprint;
     saveWorkbenchDraft(snapshot, DEFAULT_TITLE, fingerprint);
+    void saveServerWorkbenchDraft(snapshot, DEFAULT_TITLE, fingerprint);
   }
 
   async function suspendCurrentStateToPool(): Promise<RequirementPoolMeta> {
@@ -1965,6 +2005,7 @@ export function WorkbenchApp() {
 
   function performResetWorkbench() {
     clearWorkbenchDraft();
+    void clearServerWorkbenchDraft();
     lastSyncedHistoryRef.current = "";
     lastArchivedPrdRef.current = "";
     lastPoolSnapshotRef.current = "";

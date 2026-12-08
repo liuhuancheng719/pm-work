@@ -130,7 +130,26 @@ function localDate(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export async function syncFromHelpdesk({ ids, days = 14 }: Fields = {}) {
+function extractNumericIds(value: unknown): string[] {
+  const raw = value == null ? "" : String(value);
+  return raw.match(/\d+/g) ?? [];
+}
+
+function inferOwnerIdsByName(records: Fields[], pmName: string): string[] {
+  const cleanName = pmName.trim();
+  if (!cleanName) return [];
+  const inferred = new Set<string>();
+  for (const row of records) {
+    if (string(row.productManagerNickname) === cleanName) {
+      for (const id of extractNumericIds(row.product_manager)) {
+        inferred.add(id);
+      }
+    }
+  }
+  return Array.from(inferred);
+}
+
+export async function syncFromHelpdesk({ ids, days = 30 }: Fields = {}) {
   const cfg = await readConfig();
   if (!cfg.helpdeskApiKey || !cfg.helpdeskPmName) throw new IntakeError("请先在设置的 Helpdesk 页填写我的姓名和 API Key");
   if ((ids !== undefined && typeof ids !== "string") || typeof days !== "number" || !Number.isSafeInteger(days) || days < 0) {
@@ -139,11 +158,11 @@ export async function syncFromHelpdesk({ ids, days = 14 }: Fields = {}) {
   const end = new Date(), start = new Date(end);
   start.setDate(start.getDate() - days);
   const manualIds = string(ids);
-  const args = manualIds ? { ids: manualIds } : {
-    start_date: localDate(start), end_date: localDate(end), max_results: 100,
-  };
   const url = cfg.helpdeskMcpUrl || DEFAULT_HELPDESK_MCP_URL;
-  let text: string;
+  const pageSize = 200;
+  const maxPages = 10;
+  const records: Fields[] = [];
+  const seenIds = new Set<string>();
   try {
     const init = await httpRpcRequest(url, undefined, undefined, {
       jsonrpc: "2.0", id: 1, method: "initialize", params: {
@@ -152,26 +171,69 @@ export async function syncFromHelpdesk({ ids, days = 14 }: Fields = {}) {
     });
     const headers = { "MCP-Protocol-Version": string(init.rpc?.result?.protocolVersion) || "2025-03-26" };
     await httpRpcRequest(url, headers, init.sessionId, { jsonrpc: "2.0", method: "notifications/initialized" }, false);
-    const { rpc } = await httpRpcRequest(url, headers, init.sessionId, {
-      jsonrpc: "2.0", id: 2, method: "tools/call", params: {
-        name: "get_demand_order_info", arguments: { ...args, api_key: cfg.helpdeskApiKey },
-      },
-    });
-    if (rpc?.result?.isError || !Array.isArray(rpc?.result?.content)) throw new Error();
-    text = rpc.result.content.filter(object).map(block => string(block.text)).join("\n");
+
+    const callDemandOrder = async (callId: number, toolArgs: Fields) => {
+      const { rpc } = await httpRpcRequest(url, headers, init.sessionId, {
+        jsonrpc: "2.0", id: callId, method: "tools/call", params: {
+          name: "get_demand_order_info", arguments: { ...toolArgs, api_key: cfg.helpdeskApiKey },
+        },
+      });
+      if (rpc?.result?.isError || !Array.isArray(rpc?.result?.content)) throw new Error();
+      const text = rpc.result.content.filter(object).map(block => string(block.text)).join("\n");
+      return parseHelpdeskPythonDicts(text).filter(row => row.id != null && String(row.id).trim());
+    };
+
+    if (manualIds) {
+      for (const row of await callDemandOrder(2, { ids: manualIds })) {
+        const id = String(row.id).trim();
+        if (!seenIds.has(id)) {
+          seenIds.add(id);
+          records.push(row);
+        }
+      }
+    } else {
+      const startDate = localDate(start);
+      const endDate = localDate(end);
+      for (let page = 0; page < maxPages; page++) {
+        const batch = await callDemandOrder(2 + page, {
+          start_date: startDate,
+          end_date: endDate,
+          max_results: pageSize,
+          offset: page * pageSize,
+        });
+        for (const row of batch) {
+          const id = String(row.id).trim();
+          if (!seenIds.has(id)) {
+            seenIds.add(id);
+            records.push(row);
+          }
+        }
+        if (batch.length < pageSize) break;
+      }
+    }
   } catch {
     // A remote error can echo the API key supplied in tool arguments.
     throw new IntakeError("Helpdesk 请求失败，请检查地址、API Key 和服务状态", 502);
   }
-  const records = parseHelpdeskPythonDicts(text).filter(row => row.id != null && String(row.id).trim());
   const statuses = (cfg.helpdeskStatusFilter || "").split(",").map(s => s.trim()).filter(Boolean);
-  const owners = [cfg.helpdeskPmName, cfg.helpdeskPmId].filter((s): s is string => !!s);
+  const pmName = cfg.helpdeskPmName.trim();
+  const ownerIds = new Set<string>([
+    ...extractNumericIds(cfg.helpdeskPmId),
+    ...inferOwnerIdsByName(records, pmName),
+  ]);
   const matched = manualIds ? records : records.filter(row => {
-    const ownersText = ["product_manager", "orther_product_manager", "productManagerNickname", "cloud_pm"]
-      .map(k => String(row[k] ?? "")).join(" ");
+    const nameText = [row.productManagerNickname, row.cloud_pm]
+      .map(v => String(v ?? "")).join(" ");
+    const rowIds = new Set<string>([
+      ...extractNumericIds(row.product_manager),
+      ...extractNumericIds(row.orther_product_manager),
+    ]);
+    const ownerMatched =
+      (Boolean(pmName) && nameText.includes(pmName)) ||
+      Array.from(ownerIds).some(ownerId => rowIds.has(ownerId));
     return (!statuses.length || statuses.includes(string(row.status))) &&
       (string(row.cloudModuleName) + string(row.cloudProductName)).includes(cfg.helpdeskModuleFilter || "") &&
-      owners.some(owner => ownersText.includes(owner));
+      ownerMatched;
   });
   return writeIntakePool(pool => {
     const byId = new Map(pool.tickets.map(t => [t.id, t]));

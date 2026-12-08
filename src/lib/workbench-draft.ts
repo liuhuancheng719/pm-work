@@ -509,6 +509,28 @@ export function getWorkflowContentFingerprint(state: WorkflowState): string {
   return `${serialized.length}:${(hash >>> 0).toString(16)}`;
 }
 
+function parseDraftRecord(
+  parsed: unknown,
+  fallback: WorkflowState
+): LoadWorkbenchDraftResult {
+  if (!isRecord(parsed)) {
+    return { state: fallback, restored: false, droppedLargeMedia: false };
+  }
+
+  const merged = hydrateWorkflowState(parsed, fallback);
+
+  if (!hasSubstantiveContent(merged, fallback.title)) {
+    return { state: fallback, restored: false, droppedLargeMedia: false };
+  }
+
+  return {
+    state: merged,
+    restored: true,
+    droppedLargeMedia: parsed._droppedLargeMedia === true,
+    poolSnapshotFingerprint: asString(parsed.poolSnapshotFingerprint, "") || undefined,
+  };
+}
+
 export function loadWorkbenchDraft(fallback: WorkflowState): LoadWorkbenchDraftResult {
   if (typeof window === "undefined") {
     return { state: fallback, restored: false, droppedLargeMedia: false };
@@ -521,24 +543,67 @@ export function loadWorkbenchDraft(fallback: WorkflowState): LoadWorkbenchDraftR
     }
 
     const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) {
-      return { state: fallback, restored: false, droppedLargeMedia: false };
-    }
-
-    const merged = hydrateWorkflowState(parsed, fallback);
-
-    if (!hasSubstantiveContent(merged, fallback.title)) {
-      return { state: fallback, restored: false, droppedLargeMedia: false };
-    }
-
-    return {
-      state: merged,
-      restored: true,
-      droppedLargeMedia: parsed._droppedLargeMedia === true,
-      poolSnapshotFingerprint: asString(parsed.poolSnapshotFingerprint, "") || undefined,
-    };
+    return parseDraftRecord(parsed, fallback);
   } catch {
     return { state: fallback, restored: false, droppedLargeMedia: false };
+  }
+}
+
+export async function fetchServerWorkbenchDraft(
+  fallback: WorkflowState,
+  signal?: AbortSignal
+): Promise<LoadWorkbenchDraftResult> {
+  try {
+    const res = await fetch("/api/draft", { cache: "no-store", signal });
+    if (!res.ok) {
+      return { state: fallback, restored: false, droppedLargeMedia: false };
+    }
+    const json = (await res.json()) as { draft?: unknown };
+    return parseDraftRecord(json?.draft, fallback);
+  } catch {
+    return { state: fallback, restored: false, droppedLargeMedia: false };
+  }
+}
+
+export async function saveServerWorkbenchDraft(
+  state: WorkflowState,
+  defaultTitle: string = DEFAULT_WORKFLOW_TITLE,
+  poolSnapshotFingerprint?: string,
+  options?: { keepalive?: boolean }
+): Promise<boolean> {
+  if (!hasSubstantiveContent(state, defaultTitle)) {
+    await clearServerWorkbenchDraft(options);
+    return true;
+  }
+
+  try {
+    const payload: StoredWorkbenchDraft = {
+      ...state,
+      _droppedLargeMedia: false,
+      poolSnapshotFingerprint: state.poolId ? poolSnapshotFingerprint || undefined : undefined,
+    };
+    const res = await fetch("/api/draft", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: payload }),
+      keepalive: options?.keepalive,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearServerWorkbenchDraft(options?: {
+  keepalive?: boolean;
+}): Promise<void> {
+  try {
+    await fetch("/api/draft", {
+      method: "DELETE",
+      keepalive: options?.keepalive,
+    });
+  } catch {
+    // Ignore transient network errors when clearing draft
   }
 }
 

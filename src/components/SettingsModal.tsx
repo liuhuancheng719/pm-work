@@ -14,6 +14,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   Headset,
   Loader2,
@@ -94,22 +96,28 @@ type TestResult =
 function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config" | "onSaveConfig">) {
   const [draft, setDraft] = useState<Partial<HelpdeskFields>>({});
   const [key, setKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [isError, setIsError] = useState(false);
   const inputClass = "mt-1.5 block w-full rounded-lg border border-black/15 px-3 py-2 text-sm disabled:bg-zinc-100";
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setSaving(true);
     setMessage("");
+    setIsError(false);
     try {
       await onSaveConfig({ ...draft, helpdeskApiKey: key.trim(), clearHelpdeskApiKey: clearKey });
       setDraft({});
       setKey("");
+      setShowKey(false);
       setClearKey(false);
       setMessage("Helpdesk 配置已保存");
     } catch (err) {
+      setIsError(true);
+      if (key) setShowKey(true);
       setMessage(err instanceof Error ? err.message : "保存失败");
     } finally {
       setSaving(false);
@@ -134,24 +142,37 @@ function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config
   }
 
   return (
-    <form onSubmit={save} onChange={() => setMessage("")} className="max-w-lg">
+    <form onSubmit={save} onChange={() => { setMessage(""); setIsError(false); }} className="max-w-lg">
       <fieldset disabled={saving} className="space-y-5">
         {field("helpdeskPmName", "我的姓名", "请输入 Helpdesk 中的姓名")}
         <label className="block text-xs font-medium">
           Helpdesk API Key
-          <input
-            className={inputClass}
-            type="password"
-            autoComplete="new-password"
-            value={key}
-            disabled={clearKey}
-            required={!config.helpdeskApiKeyMasked && !clearKey}
-            pattern={config.helpdeskApiKeyMasked ? undefined : ".*\\S.*"}
-            placeholder={config.helpdeskApiKeyMasked
-              ? `已保存密钥（${config.helpdeskApiKeyMasked}），留空保持不变`
-              : "请输入 Helpdesk API Key"}
-            onChange={(event) => setKey(event.target.value)}
-          />
+          <div className="relative mt-1.5">
+            <input
+              className="block w-full rounded-lg border border-black/15 px-3 py-2 pr-10 text-sm disabled:bg-zinc-100"
+              type={showKey ? "text" : "password"}
+              autoComplete="new-password"
+              value={key}
+              disabled={clearKey}
+              required={!config.helpdeskApiKeyMasked && !clearKey}
+              pattern={config.helpdeskApiKeyMasked ? undefined : ".*\\S.*"}
+              placeholder={config.helpdeskApiKeyMasked
+                ? `已保存密钥（${config.helpdeskApiKeyMasked}），留空保持不变`
+                : "请输入 Helpdesk API Key"}
+              onChange={(event) => setKey(event.target.value)}
+            />
+            {!clearKey && (
+              <button
+                type="button"
+                aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+                title={showKey ? "隐藏 API Key" : "显示 API Key"}
+                onClick={() => setShowKey((prev) => !prev)}
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-zinc-500 transition hover:text-zinc-900"
+              >
+                {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            )}
+          </div>
         </label>
         {config.helpdeskApiKeyMasked && (
           <label className="flex items-center gap-2 text-xs">
@@ -162,20 +183,15 @@ function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config
             保存时清除已存密钥
           </label>
         )}
-        <details className="rounded-xl border border-black/10 p-3">
-          <summary className="cursor-pointer text-sm font-medium">高级筛选设置</summary>
-          <div className="mt-4 space-y-4">
-            {field("helpdeskPmId", "工号", "选填")}
-            {field("helpdeskStatusFilter", "状态过滤", "多个状态用英文逗号分隔，留空表示全部")}
-            {field("helpdeskModuleFilter", "模块关键词过滤", "选填")}
-            {field("helpdeskMcpUrl", "Helpdesk MCP 地址")}
-          </div>
-        </details>
         <button className="rounded-xl bg-zinc-900 px-4 py-2 text-sm text-white disabled:opacity-50" type="submit">
           {saving ? "保存中…" : "保存"}
         </button>
       </fieldset>
-      <p role="status" className="mt-3 text-xs">{message}</p>
+      {message && (
+        <p role="status" className={`mt-3 text-xs ${isError ? "text-red-600" : "text-emerald-700"}`}>
+          {message}
+        </p>
+      )}
     </form>
   );
 }
@@ -644,7 +660,7 @@ export function SettingsModal({
                 可分别配置本地业务文档目录（辅助澄清、流程图与 PRD 编写）以及 PRD 沉淀目录（一键导出沉淀为 Markdown）。
               </>
             ) : activeTab === "helpdesk" ? (
-              "使用姓名匹配归属工单，可在高级筛选设置中限定状态和模块。"
+              "填写 Helpdesk 姓名和 API Key 即可同步你的待处理需求工单。"
             ) : activeTab === "inbound-mcp" ? (
               "开启对外 MCP 服务后，Cursor、Claude、Antigravity 等外部客户端可直接将需求推送至接单台第一级并查询进度。"
             ) : (
