@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   detectAllAgents,
   getAgentDefinition,
+  getCurrentAgentGuidePlatform,
   isAgentInstalled,
   isValidAgentId,
   isValidReasoningEffort,
@@ -19,6 +20,7 @@ async function buildAgentPayload(forceRefresh = false) {
   const selected = agents.find((item) => item.id === selectedAgentId);
   const agentReady = Boolean(selected?.installed);
   return {
+    platform: getCurrentAgentGuidePlatform(),
     selectedAgentId,
     agentReady,
     agents,

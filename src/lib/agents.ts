@@ -10,7 +10,9 @@ import path from "node:path";
 import type {
   AgentCliId,
   AgentCliStatus,
+  AgentGuidePlatform,
   AgentModelOption,
+  AgentPlatformGuide,
   AgentPreference,
   AgentReasoningEffort,
 } from "@/types/workbench";
@@ -21,13 +23,15 @@ export interface AgentCliDefinition {
   description: string;
   binary: string;
   commandPreview: string;
-  installCommand: string;
-  loginCommand: string;
-  installNote?: string;
+  installGuides: Record<AgentGuidePlatform, AgentPlatformGuide>;
   docsUrl: string;
   supportsEffort: boolean;
   supportedEfforts: AgentReasoningEffort[];
   presetModels?: AgentModelOption[];
+}
+
+export function getCurrentAgentGuidePlatform(): AgentGuidePlatform {
+  return process.platform === "win32" ? "win" : "mac";
 }
 
 export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
@@ -37,8 +41,19 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     description: "OpenAI 官方命令行代理",
     binary: "codex",
     commandPreview: "codex exec",
-    installCommand: "npm install -g @openai/codex",
-    loginCommand: "codex login",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @openai/codex",
+        loginCommand: "codex login",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @openai/codex",
+        loginCommand: "codex login",
+        installNote: "若 PowerShell 提示禁止运行脚本，可改用 CMD，或先执行 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned。",
+      },
+    },
     docsUrl: "https://github.com/openai/codex",
     supportsEffort: true,
     supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -49,9 +64,20 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     description: "Qoder 命令行工具（国内版）",
     binary: "qoderclicn",
     commandPreview: "qoderclicn -p",
-    installCommand: "curl -fsSL https://qoder.com/install | bash",
-    loginCommand: "qoderclicn login",
-    installNote: "若使用官方安装包，请按页面提示安装中国版 CLI 后再终端执行 qoderclicn login 登录。",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://qoder.com/install | bash",
+        loginCommand: "qoderclicn login",
+        installNote: "若使用官方安装包，请按页面提示安装中国版 CLI 后在终端执行 qoderclicn login 登录。",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://static.qoder.com.cn/qoder-cli-cn/install.ps1 | iex",
+        loginCommand: "qoderclicn login",
+        installNote: "安装完成后请重开终端窗口，再执行登录；也可使用 npm install -g @qodercn-ai/qoderclicn 安装。",
+      },
+    },
     docsUrl: "https://qoder.com/cli",
     supportsEffort: true,
     supportedEfforts: ["low", "medium", "high"],
@@ -68,8 +94,19 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     description: "Qoder 命令行工具（国际版）",
     binary: "qodercli",
     commandPreview: "qodercli -p",
-    installCommand: "curl -fsSL https://qoder.com/install | bash",
-    loginCommand: "qodercli login",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://qoder.com/install | bash",
+        loginCommand: "qodercli login",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://qoder.com/install.ps1 | iex",
+        loginCommand: "qodercli login",
+        installNote: "安装完成后请重开终端窗口再执行登录；也可使用 npm install -g @qoder-ai/qodercli 安装。",
+      },
+    },
     docsUrl: "https://qoder.com/cli",
     supportsEffort: true,
     supportedEfforts: ["low", "medium", "high"],
@@ -86,9 +123,20 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     description: "Google Antigravity 命令行代理",
     binary: "agy",
     commandPreview: "agy -p",
-    installCommand: "agy install",
-    loginCommand: "agy",
-    installNote: "请先安装 Antigravity 客户端，并在设置或终端启用 agy CLI。",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "agy install",
+        loginCommand: "agy",
+        installNote: "请先安装 Antigravity 客户端，并在设置或终端启用 agy CLI。",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "agy install",
+        loginCommand: "agy",
+        installNote: "请先安装 Antigravity Windows 客户端并启用 agy CLI，确认 agy 已加入系统 PATH 后重开终端执行登录。",
+      },
+    },
     docsUrl: "https://antigravity.google",
     supportsEffort: true,
     supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
@@ -99,9 +147,20 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     description: "腾讯 CodeBuddy 命令行引擎（WorkBuddy CLI）",
     binary: "codebuddy",
     commandPreview: "codebuddy -p",
-    installCommand: "curl -fsSL https://www.codebuddy.cn/cli/install.sh | bash",
-    loginCommand: "codebuddy",
-    installNote: "纯桌面版 WorkBuddy 需额外安装此 CLI 才能被工作台调用。",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://www.codebuddy.cn/cli/install.sh | bash",
+        loginCommand: "codebuddy",
+        installNote: "纯桌面版 WorkBuddy 需额外安装此 CLI 才能被工作台调用。",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://www.codebuddy.cn/cli/install.ps1 | iex",
+        loginCommand: "codebuddy",
+        installNote: "纯桌面版 WorkBuddy 需额外安装此 CLI；也可通过 npm install -g @tencent-ai/codebuddy-code 安装，安装后重开终端登录。",
+      },
+    },
     docsUrl: "https://www.codebuddy.cn/cli",
     supportsEffort: false,
     supportedEfforts: [],
@@ -168,6 +227,8 @@ function getExtraSearchDirs(): string[] {
       nodeBin,
       path.join(appData, "npm"),
       path.join(home, ".local", "bin"),
+      path.join(home, ".qoder-cn", "bin"),
+      path.join(home, ".qoder", "bin"),
       path.join(localAppData, "Programs"),
     ];
   }
@@ -454,9 +515,10 @@ async function loadQoderModels(
 
   const combined = `${stdout}\n${stderr}`.trim();
   if (/not logged in|please login|未登录|authenticate/i.test(combined)) {
+    const loginCmd = def.installGuides[getCurrentAgentGuidePlatform()].loginCommand;
     const result: CachedModelsResult = {
       items: presets,
-      hint: `当前 ${def.name} 尚未登录，请先在终端执行「${def.loginCommand}」登录并点击「刷新」获取账号模型列表（下方为内置档位）。`,
+      hint: `当前 ${def.name} 尚未登录，请先在终端执行「${loginCmd}」登录并点击「刷新」获取账号模型列表（下方为内置档位）。`,
       fetchedAt: now,
     };
     qoderModelsCache[def.id] = result;
@@ -561,6 +623,8 @@ export async function detectAgentStatus(
   const availableModels = modelsRes.items;
   const pref = normalizeAgentPreference(def, preference, availableModels);
 
+  const currentGuide = def.installGuides[getCurrentAgentGuidePlatform()];
+
   return {
     id: def.id,
     name: def.name,
@@ -570,9 +634,10 @@ export async function detectAgentStatus(
     installed,
     resolvedPath,
     version,
-    installCommand: def.installCommand,
-    loginCommand: def.loginCommand,
-    installNote: def.installNote,
+    installCommand: currentGuide.installCommand,
+    loginCommand: currentGuide.loginCommand,
+    installNote: currentGuide.installNote,
+    installGuides: def.installGuides,
     docsUrl: def.docsUrl,
     availableModels,
     modelsHint: modelsRes.hint,

@@ -237,9 +237,10 @@ export async function generateWithAgent(
             } else if (agentId === "antigravity" && /input-format|output-format/i.test(detail)) {
               reject(new Error("请更新 Antigravity CLI 以使用 stream-json 输入，或切换其他代理"));
             } else if (/login|auth|unauthorized|not logged|未登录/i.test(detail)) {
+              const loginCmd = def.installGuides[process.platform === "win32" ? "win" : "mac"].loginCommand;
               reject(
                 new Error(
-                  `${def.name} 尚未登录，请先在终端执行「${def.loginCommand}」完成授权`
+                  `${def.name} 尚未登录，请先在终端执行「${loginCmd}」完成授权`
                 )
               );
             } else {

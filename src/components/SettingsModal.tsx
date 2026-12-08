@@ -37,6 +37,7 @@ import { InboundMcpCard } from "@/components/InboundMcpCard";
 import type {
   AgentCliId,
   AgentCliStatus,
+  AgentGuidePlatform,
   AgentReasoningEffort,
   PublicMcpServerConfig,
   PublicWorkbenchConfig,
@@ -81,6 +82,7 @@ export interface SettingsModalProps {
 }
 
 interface AgentsApiResponse {
+  platform?: AgentGuidePlatform;
   selectedAgentId: AgentCliId | "";
   agentReady: boolean;
   agents: AgentCliStatus[];
@@ -283,6 +285,8 @@ export function SettingsModal({
   const [copiedKey, setCopiedKey] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
+  const [guidePlatform, setGuidePlatform] = useState<AgentGuidePlatform>("mac");
+  const guidePlatformTouchedRef = useRef(false);
 
   // Multi-MCP states
   const [showMcpForm, setShowMcpForm] = useState(false);
@@ -318,6 +322,9 @@ export function SettingsModal({
       const data = (await res.json()) as AgentsApiResponse;
       if (!res.ok) throw new Error(data.error || "检测代理 CLI 失败");
       const ready = Boolean(data.agentReady);
+      if ((data.platform === "mac" || data.platform === "win") && !guidePlatformTouchedRef.current) {
+        setGuidePlatform(data.platform);
+      }
       setAgents(data.agents || []);
       setSelectedAgentId(data.selectedAgentId || "");
       setAgentReady(ready);
@@ -1271,13 +1278,53 @@ export function SettingsModal({
                                 </button>
                               </div>
 
-                              {isExpanded && (
+                              {isExpanded && (() => {
+                                const activeGuide =
+                                  agent.installGuides?.[guidePlatform] ?? {
+                                    shellLabel: guidePlatform === "win" ? "Windows 终端" : "macOS 终端",
+                                    installCommand: agent.installCommand,
+                                    loginCommand: agent.loginCommand,
+                                    installNote: agent.installNote,
+                                  };
+                                return (
                                 <div className="mt-3 ml-12 rounded-xl border border-black/[0.07] bg-[#fafafa] p-3.5 text-xs">
-                                  <div className="mb-2 flex items-center gap-1.5 font-medium text-[#27272a]">
-                                    <Terminal className="h-3.5 w-3.5 text-[#52525b]" />
-                                    <span>
-                                      在终端执行以下两步完成安装与登录，完成后点「刷新」即可选用：
-                                    </span>
+                                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 font-medium text-[#27272a]">
+                                      <Terminal className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                                      <span>
+                                        在 {activeGuide.shellLabel} 执行以下两步，完成后点「刷新」即可选用：
+                                      </span>
+                                    </div>
+                                    <div
+                                      role="tablist"
+                                      aria-label="选择操作系统"
+                                      className="inline-flex shrink-0 items-center rounded-lg border border-black/[0.08] bg-white p-0.5 text-[11px]"
+                                    >
+                                      {(
+                                        [
+                                          { id: "mac", label: "macOS" },
+                                          { id: "win", label: "Windows" },
+                                        ] as const
+                                      ).map((item) => (
+                                        <button
+                                          key={item.id}
+                                          type="button"
+                                          role="tab"
+                                          aria-selected={guidePlatform === item.id}
+                                          onClick={() => {
+                                            guidePlatformTouchedRef.current = true;
+                                            setGuidePlatform(item.id);
+                                          }}
+                                          className={`rounded-md px-2 py-0.5 font-medium transition ${
+                                            guidePlatform === item.id
+                                              ? "bg-[#18181b] text-white"
+                                              : "text-[#52525b] hover:text-[#18181b]"
+                                          }`}
+                                        >
+                                          {item.label}
+                                        </button>
+                                      ))}
+                                    </div>
                                   </div>
 
                                   <div className="space-y-2">
@@ -1287,19 +1334,19 @@ export function SettingsModal({
                                       </div>
                                       <div className="flex items-center justify-between gap-2 rounded-lg border border-black/[0.08] bg-white px-3 py-2 font-mono text-[11px] text-[#18181b]">
                                         <code className="min-w-0 break-all">
-                                          {agent.installCommand}
+                                          {activeGuide.installCommand}
                                         </code>
                                         <button
                                           type="button"
                                           onClick={() =>
                                             void handleCopy(
-                                              agent.installCommand,
-                                              `${agent.id}-install`
+                                              activeGuide.installCommand,
+                                              `${agent.id}-${guidePlatform}-install`
                                             )
                                           }
                                           className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#52525b] hover:bg-black/[0.05]"
                                         >
-                                          {copiedKey === `${agent.id}-install` ? (
+                                          {copiedKey === `${agent.id}-${guidePlatform}-install` ? (
                                             <>
                                               <Check className="h-3 w-3 text-emerald-600" />
                                               <span className="text-emerald-700">已复制</span>
@@ -1320,19 +1367,19 @@ export function SettingsModal({
                                       </div>
                                       <div className="flex items-center justify-between gap-2 rounded-lg border border-black/[0.08] bg-white px-3 py-2 font-mono text-[11px] text-[#18181b]">
                                         <code className="min-w-0 break-all">
-                                          {agent.loginCommand}
+                                          {activeGuide.loginCommand}
                                         </code>
                                         <button
                                           type="button"
                                           onClick={() =>
                                             void handleCopy(
-                                              agent.loginCommand,
-                                              `${agent.id}-login`
+                                              activeGuide.loginCommand,
+                                              `${agent.id}-${guidePlatform}-login`
                                             )
                                           }
                                           className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#52525b] hover:bg-black/[0.05]"
                                         >
-                                          {copiedKey === `${agent.id}-login` ? (
+                                          {copiedKey === `${agent.id}-${guidePlatform}-login` ? (
                                             <>
                                               <Check className="h-3 w-3 text-emerald-600" />
                                               <span className="text-emerald-700">已复制</span>
@@ -1348,9 +1395,9 @@ export function SettingsModal({
                                     </div>
                                   </div>
 
-                                  {agent.installNote && (
+                                  {activeGuide.installNote && (
                                     <p className="mt-2.5 text-[11px] text-[#71717a]">
-                                      提示：{agent.installNote}
+                                      提示：{activeGuide.installNote}
                                     </p>
                                   )}
 
@@ -1377,7 +1424,8 @@ export function SettingsModal({
                                     </button>
                                   </div>
                                 </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           );
                         })}

@@ -25,6 +25,15 @@ export interface AgentModelOption {
   efforts?: AgentReasoningEffort[];
 }
 
+export type AgentGuidePlatform = "mac" | "win";
+
+export interface AgentPlatformGuide {
+  shellLabel: string;
+  installCommand: string;
+  loginCommand: string;
+  installNote?: string;
+}
+
 export interface AgentCliStatus {
   id: AgentCliId;
   name: string;
@@ -37,6 +46,7 @@ export interface AgentCliStatus {
   installCommand: string;
   loginCommand: string;
   installNote?: string;
+  installGuides: Record<AgentGuidePlatform, AgentPlatformGuide>;
   docsUrl: string;
   availableModels: AgentModelOption[];
   modelsHint?: string;
