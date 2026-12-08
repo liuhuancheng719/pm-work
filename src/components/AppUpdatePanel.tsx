@@ -35,24 +35,27 @@ export interface UpdaterState {
   error: string;
 }
 
-interface WebKitMessageHandler {
+interface NativeMessageHandler {
   postMessage: (msg: Record<string, unknown>) => void;
 }
 
 declare global {
   interface Window {
     __pmWorkUpdaterState?: Partial<UpdaterState>;
+    chrome?: {
+      webview?: NativeMessageHandler;
+    };
     webkit?: {
       messageHandlers?: {
-        pmWorkUpdater?: WebKitMessageHandler;
+        pmWorkUpdater?: NativeMessageHandler;
       };
     };
   }
 }
 
-function getNativeBridge(): WebKitMessageHandler | null {
+export function getNativeBridge(): NativeMessageHandler | null {
   if (typeof window === "undefined") return null;
-  return window.webkit?.messageHandlers?.pmWorkUpdater ?? null;
+  return window.webkit?.messageHandlers?.pmWorkUpdater ?? window.chrome?.webview ?? null;
 }
 
 const INITIAL_STATE: UpdaterState = {

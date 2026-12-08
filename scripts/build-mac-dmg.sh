@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 APP_NAME="PM Work"
 BUNDLE_ID="com.pmwork.app"
-VERSION="$(node -p "require('./package.json').version")"
+VERSION="${PM_WORK_VERSION_OVERRIDE:-$(node -p "require('./package.json').version")}"
 GITHUB_REPO="${PM_WORK_GITHUB_REPO:-$(node -p "(require('./package.json').pmWork && require('./package.json').pmWork.githubRepo) || ''")}"
 ARCH="$(uname -m)"
 
@@ -16,9 +16,29 @@ if [ "$ARCH" != "arm64" ]; then
 fi
 
 NODE_BIN="$(realpath "$(command -v node)")"
-if otool -L "$NODE_BIN" | grep -E "(/opt/homebrew|/usr/local)" >/dev/null 2>&1; then
-  echo "[警告] 当前 Node 二进制依赖了外部动态库，建议改用官方静态便携版 Node。"
-  otool -L "$NODE_BIN"
+if [ "${PM_WORK_MAC_PORTABLE_NODE:-}" = "1" ] || otool -L "$NODE_BIN" | grep -E '(/opt/homebrew|/usr/local)' >/dev/null; then
+  NODE_VERSION="${PM_WORK_MAC_NODE_VERSION:-v22.14.0}"
+  NODE_PACKAGE="node-$NODE_VERSION-darwin-arm64"
+  NODE_CACHE="${TMPDIR:-/tmp}/pm-work-node-cache"
+  NODE_BIN="$NODE_CACHE/$NODE_PACKAGE/bin/node"
+  if [ ! -x "$NODE_BIN" ]; then
+    (
+      mkdir -p "$(dirname "$NODE_BIN")"
+      NODE_TEMP="$(mktemp -d "$NODE_CACHE/.download.XXXXXX")"
+      trap 'rm -rf "$NODE_TEMP"' EXIT
+      ARCHIVE="$NODE_CACHE/$NODE_PACKAGE.tar.gz"
+      if [ ! -f "$ARCHIVE" ]; then
+        curl -fsSL --retry 3 "https://nodejs.org/dist/$NODE_VERSION/$NODE_PACKAGE.tar.gz" -o "$NODE_TEMP/$NODE_PACKAGE.tar.gz"
+        ARCHIVE="$NODE_TEMP/$NODE_PACKAGE.tar.gz"
+      fi
+      tar -xzf "$ARCHIVE" -C "$NODE_TEMP" "$NODE_PACKAGE/bin/node"
+      if [ "$ARCHIVE" != "$NODE_CACHE/$NODE_PACKAGE.tar.gz" ]; then
+        mv -f "$ARCHIVE" "$NODE_CACHE/$NODE_PACKAGE.tar.gz"
+      fi
+      mv -f "$NODE_TEMP/$NODE_PACKAGE/bin/node" "$NODE_BIN"
+    )
+  fi
+  echo "使用官方便携版 Node：$NODE_VERSION"
 fi
 
 DIST_DIR="$ROOT_DIR/dist-mac"
@@ -163,12 +183,22 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-hdiutil create \
-  -volname "$APP_NAME" \
-  -srcfolder "$DMG_STAGE" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
+for attempt in 1 2 3; do
+  if hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$DMG_STAGE" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"; then
+    break
+  fi
+  rm -f "$DMG_PATH"
+  if [ "$attempt" -eq 3 ]; then
+    echo "[错误] 三次尝试均未能创建 DMG。" >&2
+    exit 1
+  fi
+  sleep 2
+done
 
 rm -rf "$DMG_STAGE"
 

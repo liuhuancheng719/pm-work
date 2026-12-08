@@ -10,7 +10,9 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 3000",
     "typecheck": "tsc --noEmit",
-    "build:mac-dmg": "bash scripts/build-mac-dmg.sh"
+    "build:mac-dmg": "bash scripts/build-mac-dmg.sh",
+    "build:win": "powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "docx": "^9.16.2",

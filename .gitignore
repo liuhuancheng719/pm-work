@@ -8,4 +8,8 @@ tsconfig.tsbuildinfo
 *.log
 *.zip
 dist-mac/
+/dist-win/
+win-app/bin/
+win-app/obj/
+win-app/app.ico
 .DS_Store

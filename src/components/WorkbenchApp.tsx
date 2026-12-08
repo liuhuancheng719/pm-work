@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
+import { getNativeBridge } from "@/components/AppUpdatePanel";
 import { ExpandToggleButton, handleCardLightMove } from "@/components/ExpandDock";
 import { IntakeDesk } from "@/components/IntakeDesk";
 import { LiquidStepper } from "@/components/LiquidStepper";
@@ -106,7 +107,7 @@ export function WorkbenchApp() {
   const inIntake = workspaceMode === "intake";
 
   useEffect(() => {
-    const bridge = window.webkit?.messageHandlers?.pmWorkUpdater;
+    const bridge = getNativeBridge();
     if (!bridge) return;
     bridge.postMessage({ action: "setWorkbenchActive", active: true });
     return () => {

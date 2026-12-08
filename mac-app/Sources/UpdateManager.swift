@@ -392,6 +392,8 @@ final class UpdateManager: NSObject, URLSessionDownloadDelegate {
         let parsed: [(name: String, url: String)] = assets.compactMap { item in
             guard let name = item["name"] as? String,
                   let url = item["browser_download_url"] as? String else { return nil }
+            let platformName = name.lowercased().replacingOccurrences(of: "darwin", with: "")
+            guard !platformName.contains("win") else { return nil }
             return (name, url)
         }
         if let armZip = parsed.first(where: {

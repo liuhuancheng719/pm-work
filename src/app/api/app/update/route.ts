@@ -55,17 +55,17 @@ function isNewerVersion(latestRaw: string, currentRaw: string): boolean {
 }
 
 function pickReleaseAsset(assets: GitHubReleaseAsset[]): GitHubReleaseAsset | undefined {
-  const zipArm = assets.find(
-    (a) => a.name && /arm64.*\.zip$/i.test(a.name) && a.browser_download_url
+  const isWindows = process.platform === "win32";
+  const candidates = assets.filter(
+    (a) => a.name && a.browser_download_url && /(?<!dar)win/i.test(a.name) === isWindows
   );
-  if (zipArm) return zipArm;
-  const anyZip = assets.find(
-    (a) => a.name && /\.zip$/i.test(a.name) && a.browser_download_url
-  );
-  if (anyZip) return anyZip;
-  return assets.find(
-    (a) => a.name && /\.dmg$/i.test(a.name) && a.browser_download_url
-  );
+  const priorities = isWindows
+    ? [/win.*setup.*\.exe$/i, /\.exe$/i, /\.zip$/i]
+    : [/arm64.*\.zip$/i, /\.zip$/i, /\.dmg$/i];
+  for (const pattern of priorities) {
+    const asset = candidates.find((a) => pattern.test(a.name || ""));
+    if (asset) return asset;
+  }
 }
 
 export async function GET(request: Request) {
