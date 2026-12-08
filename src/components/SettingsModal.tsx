@@ -15,22 +15,30 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
-  KeyRound,
+  Headset,
   Loader2,
   Lock,
+  Pencil,
+  Plug,
+  Plus,
   RefreshCw,
   SlidersHorizontal,
   Terminal,
   Trash2,
+  Webhook,
   X,
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
 import { AppUpdatePanel, useAppUpdateBadge } from "@/components/AppUpdatePanel";
 import { FolderPickerModal } from "@/components/FolderPickerModal";
+import { InboundMcpCard } from "@/components/InboundMcpCard";
 import type {
   AgentCliId,
   AgentCliStatus,
   AgentReasoningEffort,
+  PublicMcpServerConfig,
+  PublicWorkbenchConfig,
+  WorkbenchConfig,
 } from "@/types/workbench";
 
 const EFFORT_LABELS: Record<AgentReasoningEffort, string> = {
@@ -43,25 +51,31 @@ const EFFORT_LABELS: Record<AgentReasoningEffort, string> = {
   ultra: "极限",
 };
 
-export type SettingsTab = "agents" | "knowledge" | "local-kb" | "app";
+export type SettingsTab = "agents" | "mcp" | "app" | "local-kb" | "helpdesk" | "inbound-mcp";
+
+type HelpdeskFields = Pick<PublicWorkbenchConfig,
+  "helpdeskPmName" | "helpdeskPmId" | "helpdeskStatusFilter" | "helpdeskModuleFilter" | "helpdeskMcpUrl"
+>;
+
+export type SettingsPatch = Partial<HelpdeskFields> &
+  Pick<WorkbenchConfig, "helpdeskApiKey" | "localKnowledgeDir" | "prdArchiveDir"> &
+  { clearHelpdeskApiKey?: boolean };
 
 export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
-  knowledgeConnected: boolean;
-  knowledgeSpaceId: string;
-  knowledgeApiKeyMasked: string;
-  knowledgeRepoCount: number;
-  localKnowledgeDir: string;
-  prdArchiveDir: string;
+  returnLabel?: string;
+  config: PublicWorkbenchConfig;
   onClose: () => void;
   onAgentChange: (selectedAgentId: AgentCliId | "", agentReady: boolean) => void;
-  onConnectKnowledge: (spaceId: string, apiKey: string) => Promise<void>;
-  onDisconnectKnowledge: () => Promise<void>;
-  onSaveLocalDirs: (patch: {
-    localKnowledgeDir?: string;
-    prdArchiveDir?: string;
-  }) => Promise<void>;
+  onSaveMcpServer: (payload: {
+    id?: string;
+    name: string;
+    rawConfig: string;
+  }) => Promise<PublicMcpServerConfig>;
+  onVerifyMcpServer: (id: string) => Promise<PublicMcpServerConfig>;
+  onDeleteMcpServer: (id: string) => Promise<void>;
+  onSaveConfig: (patch: SettingsPatch) => Promise<void>;
 }
 
 interface AgentsApiResponse {
@@ -77,21 +91,108 @@ type TestResult =
   | { state: "ok"; durationMs: number }
   | { state: "error"; message: string };
 
+function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config" | "onSaveConfig">) {
+  const [draft, setDraft] = useState<Partial<HelpdeskFields>>({});
+  const [key, setKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const inputClass = "mt-1.5 block w-full rounded-lg border border-black/15 px-3 py-2 text-sm disabled:bg-zinc-100";
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setMessage("");
+    try {
+      await onSaveConfig({ ...draft, helpdeskApiKey: key.trim(), clearHelpdeskApiKey: clearKey });
+      setDraft({});
+      setKey("");
+      setClearKey(false);
+      setMessage("Helpdesk 配置已保存");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function field(name: keyof HelpdeskFields, label: string, placeholder = "") {
+    return (
+      <label className="block text-xs font-medium">
+        {label}
+        <input
+          className={inputClass}
+          type={name === "helpdeskMcpUrl" ? "url" : "text"}
+          required={name === "helpdeskPmName" && !clearKey}
+          pattern={name === "helpdeskPmName" && !clearKey ? ".*\\S.*" : undefined}
+          placeholder={placeholder}
+          value={draft[name] ?? config[name]}
+          onChange={(event) => setDraft({ ...draft, [name]: event.target.value })}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <form onSubmit={save} onChange={() => setMessage("")} className="max-w-lg">
+      <fieldset disabled={saving} className="space-y-5">
+        {field("helpdeskPmName", "我的姓名", "请输入 Helpdesk 中的姓名")}
+        <label className="block text-xs font-medium">
+          Helpdesk API Key
+          <input
+            className={inputClass}
+            type="password"
+            autoComplete="new-password"
+            value={key}
+            disabled={clearKey}
+            required={!config.helpdeskApiKeyMasked && !clearKey}
+            pattern={config.helpdeskApiKeyMasked ? undefined : ".*\\S.*"}
+            placeholder={config.helpdeskApiKeyMasked
+              ? `已保存密钥（${config.helpdeskApiKeyMasked}），留空保持不变`
+              : "请输入 Helpdesk API Key"}
+            onChange={(event) => setKey(event.target.value)}
+          />
+        </label>
+        {config.helpdeskApiKeyMasked && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={clearKey} onChange={(event) => {
+              setClearKey(event.target.checked);
+              setKey("");
+            }} />
+            保存时清除已存密钥
+          </label>
+        )}
+        <details className="rounded-xl border border-black/10 p-3">
+          <summary className="cursor-pointer text-sm font-medium">高级筛选设置</summary>
+          <div className="mt-4 space-y-4">
+            {field("helpdeskPmId", "工号", "选填")}
+            {field("helpdeskStatusFilter", "状态过滤", "多个状态用英文逗号分隔，留空表示全部")}
+            {field("helpdeskModuleFilter", "模块关键词过滤", "选填")}
+            {field("helpdeskMcpUrl", "Helpdesk MCP 地址")}
+          </div>
+        </details>
+        <button className="rounded-xl bg-zinc-900 px-4 py-2 text-sm text-white disabled:opacity-50" type="submit">
+          {saving ? "保存中…" : "保存"}
+        </button>
+      </fieldset>
+      <p role="status" className="mt-3 text-xs">{message}</p>
+    </form>
+  );
+}
+
 export function SettingsModal({
   open,
   initialTab = "agents",
-  knowledgeConnected,
-  knowledgeSpaceId,
-  knowledgeApiKeyMasked,
-  knowledgeRepoCount,
-  localKnowledgeDir,
-  prdArchiveDir,
+  returnLabel = "返回工作台",
+  config,
   onClose,
   onAgentChange,
-  onConnectKnowledge,
-  onDisconnectKnowledge,
-  onSaveLocalDirs,
+  onSaveMcpServer,
+  onVerifyMcpServer,
+  onDeleteMcpServer,
+  onSaveConfig,
 }: SettingsModalProps) {
+  const { mcpServers, localKnowledgeDir, prdArchiveDir } = config;
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [agents, setAgents] = useState<AgentCliStatus[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<AgentCliId | "">("");
@@ -108,13 +209,16 @@ export function SettingsModal({
   const [error, setError] = useState<string>("");
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
 
-  // Code Assistant (Knowledge MCP) states
-  const [spaceIdInput, setSpaceIdInput] = useState("");
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [editingKey, setEditingKey] = useState(false);
-  const [connectingKey, setConnectingKey] = useState(false);
-  const [knowledgeError, setKnowledgeError] = useState("");
-  const [knowledgeSuccess, setKnowledgeSuccess] = useState("");
+  // Multi-MCP states
+  const [showMcpForm, setShowMcpForm] = useState(false);
+  const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
+  const [mcpNameInput, setMcpNameInput] = useState("");
+  const [mcpConfigInput, setMcpConfigInput] = useState("");
+  const [savingMcp, setSavingMcp] = useState(false);
+  const [verifyingMcpId, setVerifyingMcpId] = useState<string | null>(null);
+  const [deletingMcpId, setDeletingMcpId] = useState<string | null>(null);
+  const [mcpError, setMcpError] = useState("");
+  const [mcpSuccess, setMcpSuccess] = useState("");
 
   // Local Knowledge Base & PRD Archive states
   const [folderPickerTarget, setFolderPickerTarget] = useState<
@@ -156,20 +260,20 @@ export function SettingsModal({
       setExpandedConfigId(null);
       setSavedConfigId(null);
       setError("");
-      setSpaceIdInput("");
-      setApiKeyInput("");
-      setEditingKey(false);
-      setKnowledgeError("");
-      setKnowledgeSuccess("");
+      setShowMcpForm(false);
+      setEditingMcpId(null);
+      setMcpNameInput("");
+      setMcpConfigInput("");
+      setMcpError("");
+      setMcpSuccess("");
       setFolderPickerTarget(null);
       setLocalKbError("");
       setLocalKbSuccess("");
       return;
     }
     setActiveTab(initialTab);
-    setSpaceIdInput(knowledgeSpaceId);
     void fetchAgents(false);
-  }, [open, initialTab, knowledgeSpaceId, fetchAgents]);
+  }, [open, initialTab, fetchAgents]);
 
   useEffect(() => {
     if (!open) return;
@@ -266,43 +370,85 @@ export function SettingsModal({
     }
   }
 
-  async function handleSubmitApiKey(e?: React.FormEvent) {
+  function openAddMcpForm() {
+    setEditingMcpId(null);
+    setMcpNameInput("");
+    setMcpConfigInput("");
+    setMcpError("");
+    setMcpSuccess("");
+    setShowMcpForm(true);
+  }
+
+  function openEditMcpForm(server: PublicMcpServerConfig) {
+    setEditingMcpId(server.id);
+    setMcpNameInput(server.name);
+    setMcpConfigInput("");
+    setMcpError("");
+    setMcpSuccess("");
+    setShowMcpForm(true);
+  }
+
+  async function handleSubmitMcp(e?: React.FormEvent) {
     e?.preventDefault();
-    const cleanSpaceId = spaceIdInput.trim();
-    const cleanKey = apiKeyInput.trim();
-    if (!cleanSpaceId || !cleanKey || connectingKey || !agentReady) return;
-    setConnectingKey(true);
-    setKnowledgeError("");
-    setKnowledgeSuccess("");
+    const rawConfig = mcpConfigInput.trim();
+    const name = mcpNameInput.trim();
+    if ((!rawConfig && !editingMcpId) || savingMcp || !agentReady) return;
+    setSavingMcp(true);
+    setMcpError("");
+    setMcpSuccess("");
     try {
-      await onConnectKnowledge(cleanSpaceId, cleanKey);
-      setApiKeyInput("");
-      setEditingKey(false);
-      setKnowledgeSuccess("代码助手已完成校验并对接成功");
-    } catch (err) {
-      setKnowledgeError(
-        err instanceof Error ? err.message : "对接失败，请检查 Space-Id 与 API-Key"
+      const saved = await onSaveMcpServer({
+        id: editingMcpId ?? undefined,
+        name,
+        rawConfig,
+      });
+      setShowMcpForm(false);
+      setEditingMcpId(null);
+      setMcpNameInput("");
+      setMcpConfigInput("");
+      setMcpSuccess(
+        `「${saved.name}」已连接并校验成功${saved.toolCount > 0 ? `（共 ${saved.toolCount} 个可用工具）` : ""}`
       );
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : "MCP 连接校验失败，请检查配置代码");
     } finally {
-      setConnectingKey(false);
+      setSavingMcp(false);
     }
   }
 
-  async function handleDisconnect() {
-    if (connectingKey) return;
-    setConnectingKey(true);
-    setKnowledgeError("");
-    setKnowledgeSuccess("");
+  async function handleVerifyMcp(server: PublicMcpServerConfig) {
+    if (verifyingMcpId || savingMcp) return;
+    setVerifyingMcpId(server.id);
+    setMcpError("");
+    setMcpSuccess("");
     try {
-      await onDisconnectKnowledge();
-      setSpaceIdInput("");
-      setApiKeyInput("");
-      setEditingKey(false);
-      setKnowledgeSuccess("已断开代码助手连接");
+      const verified = await onVerifyMcpServer(server.id);
+      setMcpSuccess(
+        `「${verified.name}」校验通过${verified.toolCount > 0 ? `（共 ${verified.toolCount} 个可用工具）` : ""}`
+      );
     } catch (err) {
-      setKnowledgeError(err instanceof Error ? err.message : "断开连接失败");
+      setMcpError(err instanceof Error ? err.message : `「${server.name}」连接校验失败`);
     } finally {
-      setConnectingKey(false);
+      setVerifyingMcpId(null);
+    }
+  }
+
+  async function handleDeleteMcp(server: PublicMcpServerConfig) {
+    if (deletingMcpId || savingMcp) return;
+    setDeletingMcpId(server.id);
+    setMcpError("");
+    setMcpSuccess("");
+    try {
+      await onDeleteMcpServer(server.id);
+      if (editingMcpId === server.id) {
+        setEditingMcpId(null);
+        setShowMcpForm(false);
+      }
+      setMcpSuccess(`已删除 MCP「${server.name}」`);
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : "删除 MCP 失败");
+    } finally {
+      setDeletingMcpId(null);
     }
   }
 
@@ -314,7 +460,7 @@ export function SettingsModal({
     setLocalKbError("");
     setLocalKbSuccess("");
     try {
-      await onSaveLocalDirs({ [target]: dirPath });
+      await onSaveConfig({ [target]: dirPath });
       const label = target === "localKnowledgeDir" ? "本地知识库目录" : "PRD 沉淀目录";
       setLocalKbSuccess(dirPath ? `${label}已保存` : `已清除${label}`);
     } catch (err) {
@@ -362,11 +508,11 @@ export function SettingsModal({
             className="mb-4 flex items-center gap-2 rounded-[10px] px-2.5 py-2 text-xs font-medium text-[#52525b] transition hover:bg-black/[0.05] hover:text-[#18181b]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回工作台</span>
+            <span>{returnLabel}</span>
           </button>
 
           <div className="px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
-            AI 能力
+            通用
           </div>
           <nav className="space-y-1">
             <button
@@ -385,25 +531,48 @@ export function SettingsModal({
             <button
               type="button"
               onClick={() => {
-                setKnowledgeError("");
-                setKnowledgeSuccess("");
-                setActiveTab("knowledge");
+                setMcpError("");
+                setMcpSuccess("");
+                setActiveTab("mcp");
               }}
               className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
-                activeTab === "knowledge"
+                activeTab === "mcp"
                   ? "bg-black/[0.07] font-semibold text-[#18181b]"
                   : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
               }`}
             >
-              <Code2 className="h-4 w-4 shrink-0" />
-              <span className="flex-1">代码助手</span>
+              <Plug className="h-4 w-4 shrink-0" />
+              <span className="flex-1">MCP 服务</span>
               {!agentReady && !loading ? (
                 <Lock className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
-              ) : knowledgeConnected ? (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+              ) : mcpServers.length > 0 ? (
+                <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                  {mcpServers.length}
+                </span>
               ) : null}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setActiveTab("app")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
+                activeTab === "app"
+                  ? "bg-black/[0.07] font-semibold text-[#18181b]"
+                  : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
+              }`}
+            >
+              <AppWindow className="h-4 w-4 shrink-0" />
+              <span className="flex-1">应用</span>
+              {hasAppUpdate ? (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
+              ) : null}
+            </button>
+          </nav>
+
+          <div className="mt-4 px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
+            工作台
+          </div>
+          <nav className="space-y-1">
             <button
               type="button"
               onClick={() => {
@@ -426,41 +595,58 @@ export function SettingsModal({
           </nav>
 
           <div className="mt-4 px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
-            通用
+            接单台
           </div>
           <nav className="space-y-1">
             <button
               type="button"
-              onClick={() => setActiveTab("app")}
+              onClick={() => setActiveTab("helpdesk")}
               className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
-                activeTab === "app"
+                activeTab === "helpdesk"
                   ? "bg-black/[0.07] font-semibold text-[#18181b]"
                   : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
               }`}
             >
-              <AppWindow className="h-4 w-4 shrink-0" />
-              <span className="flex-1">应用</span>
-              {hasAppUpdate ? (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
-              ) : null}
+              <Headset className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Helpdesk</span>
+              {config.helpdeskConfigured && (
+                <span aria-label="已配置" className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("inbound-mcp")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
+                activeTab === "inbound-mcp"
+                  ? "bg-black/[0.07] font-semibold text-[#18181b]"
+                  : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
+              }`}
+            >
+              <Webhook className="h-4 w-4 shrink-0" />
+              <span className="flex-1">对外 MCP</span>
             </button>
           </nav>
 
           <div className="mt-auto rounded-[12px] border border-black/[0.06] bg-white/80 p-3 text-[11px] leading-relaxed text-[#71717a]">
             {activeTab === "agents" ? (
               <>
-                工作台同一时间只需绑定{" "}
+                同一时间只需绑定{" "}
                 <strong className="font-semibold text-[#18181b]">1 个</strong>{" "}
-                本地代理 CLI，所有流程步骤均自动调用它。
+                本地代理 CLI，工作台与接单台的 AI 步骤均自动调用它。
               </>
-            ) : activeTab === "knowledge" ? (
+            ) : activeTab === "mcp" ? (
               <>
-                代码助手为可选项，完成绑定后可在第一步按需开启代码检索；需先绑定本地代理 CLI 后再配置。
+                支持添加多个外部 MCP（如代码助手、文档库等），配置校验通过后可用于工作台第一步及接单台代码现状匹配。
               </>
             ) : activeTab === "local-kb" ? (
               <>
                 可分别配置本地业务文档目录（辅助澄清、流程图与 PRD 编写）以及 PRD 沉淀目录（一键导出沉淀为 Markdown）。
               </>
+            ) : activeTab === "helpdesk" ? (
+              "使用姓名匹配归属工单，可在高级筛选设置中限定状态和模块。"
+            ) : activeTab === "inbound-mcp" ? (
+              "开启对外 MCP 服务后，Cursor、Claude、Antigravity 等外部客户端可直接将需求推送至接单台第一级并查询进度。"
             ) : (
               <>
                 打开 PM Work 时会自动检测新版本；检测到新版后可在窗口右上角或此处一键下载更新。
@@ -472,27 +658,39 @@ export function SettingsModal({
         {/* Right Main Panel */}
         <div className="flex min-w-0 flex-1 flex-col bg-white">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-black/[0.07] px-6 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07] px-3 py-4 sm:px-6">
             <div className="flex items-center gap-2 text-sm">
               <span className="text-[#71717a]">设置</span>
+              <span className="text-[#d4d4d8]">/</span>
+              <span className="text-[#71717a]">
+                {activeTab === "local-kb"
+                  ? "工作台"
+                  : activeTab === "helpdesk" || activeTab === "inbound-mcp"
+                    ? "接单台"
+                    : "通用"}
+              </span>
               <span className="text-[#d4d4d8]">/</span>
               <span className="font-semibold text-[#18181b]">
                 {activeTab === "agents"
                   ? "代理"
-                  : activeTab === "knowledge"
-                    ? "代码助手"
+                  : activeTab === "mcp"
+                    ? "MCP 服务"
                     : activeTab === "local-kb"
                       ? "知识库"
-                      : "应用"}
+                      : activeTab === "helpdesk"
+                        ? "Helpdesk"
+                        : activeTab === "inbound-mcp"
+                          ? "对外 MCP"
+                          : "应用"}
               </span>
             </div>
             <div className="flex items-center gap-2">
               {/* Mobile tab switcher */}
-              <div className="flex items-center gap-1 rounded-lg bg-[#f4f4f5] p-0.5 sm:hidden">
+              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#f4f4f5] p-0.5 sm:hidden">
                 <button
                   type="button"
                   onClick={() => setActiveTab("agents")}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
                     activeTab === "agents"
                       ? "bg-white text-[#18181b] shadow-xs"
                       : "text-[#71717a]"
@@ -502,19 +700,30 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("knowledge")}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    activeTab === "knowledge"
+                  onClick={() => setActiveTab("mcp")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    activeTab === "mcp"
                       ? "bg-white text-[#18181b] shadow-xs"
                       : "text-[#71717a]"
                   }`}
                 >
-                  代码助手
+                  MCP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("app")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    activeTab === "app"
+                      ? "bg-white text-[#18181b] shadow-xs"
+                      : "text-[#71717a]"
+                  }`}
+                >
+                  应用
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab("local-kb")}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
                     activeTab === "local-kb"
                       ? "bg-white text-[#18181b] shadow-xs"
                       : "text-[#71717a]"
@@ -524,14 +733,23 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("app")}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    activeTab === "app"
+                  onClick={() => setActiveTab("helpdesk")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    activeTab === "helpdesk" ? "bg-white text-[#18181b] shadow-xs" : "text-[#71717a]"
+                  }`}
+                >
+                  Helpdesk
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("inbound-mcp")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    activeTab === "inbound-mcp"
                       ? "bg-white text-[#18181b] shadow-xs"
                       : "text-[#71717a]"
                   }`}
                 >
-                  应用
+                  对外 MCP
                 </button>
               </div>
               <button
@@ -558,7 +776,7 @@ export function SettingsModal({
                 {!loading && !activeAgent && (
                   <div className="mb-5 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900">
                     {installedAgents.length > 0
-                      ? "当前尚未绑定代理 CLI。请在下方「已安装」列表中开启 1 个代理，工作台功能与代码助手配置即刻解锁。"
+                      ? "当前尚未绑定代理 CLI。请在下方「已安装」列表中开启 1 个代理，工作台功能与 MCP 配置即刻解锁。"
                       : "本机暂未检测到可用的代理 CLI。请先在下方「可安装」中选择任意一款完成安装与登录，再点击「刷新」检测。"}
                   </div>
                 )}
@@ -1091,8 +1309,8 @@ export function SettingsModal({
                   </div>
                 )}
               </>
-            ) : activeTab === "knowledge" ? (
-              /* Tab 2: Code Assistant (Knowledge MCP) */
+            ) : activeTab === "mcp" ? (
+              /* Tab 2: Multi-MCP Settings */
               <div className="space-y-4">
                 {loading && agents.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 py-12 text-xs text-[#71717a]">
@@ -1108,7 +1326,7 @@ export function SettingsModal({
                       请先绑定本地 AI 代理 CLI
                     </h3>
                     <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[#71717a]">
-                      关联代码助手需要先完成代理 CLI 接入。请先前往「代理」选择并开启 1 个已安装的本地代理，再来配置代码助手。
+                      配置 MCP 需要先完成代理 CLI 接入。请先前往「代理」选择并开启 1 个已安装的本地代理，再来添加 MCP。
                     </p>
                     <button
                       type="button"
@@ -1120,113 +1338,245 @@ export function SettingsModal({
                     </button>
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] px-5 py-4">
-                      <div className="flex items-center gap-3">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#fafafa] text-[#18181b]">
-                          <Code2 className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-sm font-semibold text-[#18181b]">
-                              代码助手（知识库 MCP）
-                            </h3>
-                            {knowledgeConnected ? (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                                <CheckCircle2 className="h-3 w-3" />
-                                已对接
-                                {knowledgeRepoCount > 0
-                                  ? ` · ${knowledgeRepoCount} 个仓库`
-                                  : ""}
-                              </span>
-                            ) : (
-                              <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#71717a]">
-                                未对接
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-[#71717a]">
-                            对接后可在第一步开启「关联代码助手」，按需求自动检索相关代码与研发经验。
-                          </p>
+                  <>
+                    {/* Header bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-semibold text-[#18181b]">MCP 服务</h3>
+                          <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11px] font-medium text-[#71717a]">
+                            已配置 {mcpServers.length} 个
+                          </span>
                         </div>
+                        <p className="mt-0.5 text-xs text-[#71717a]">
+                          支持添加多个 MCP（HTTP / Stdio），直接粘贴配置代码并校验；配置后可用于工作台第一步及接单台代码现状匹配。
+                        </p>
                       </div>
+                      {!showMcpForm && mcpServers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={openAddMcpForm}
+                          disabled={savingMcp}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-45"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>添加 MCP</span>
+                        </button>
+                      )}
                     </div>
 
-                    <div className="space-y-3 p-5">
-                      {!knowledgeConnected || editingKey ? (
+                    {mcpError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                        {mcpError}
+                      </div>
+                    )}
+                    {mcpSuccess && (
+                      <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700">
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        <span>{mcpSuccess}</span>
+                      </div>
+                    )}
+
+                    {/* Configured MCP list */}
+                    {mcpServers.length > 0 && (
+                      <div className="space-y-2.5">
+                        {mcpServers.map((server) => {
+                          const isVerifying = verifyingMcpId === server.id;
+                          const isDeleting = deletingMcpId === server.id;
+                          return (
+                            <div
+                              key={server.id}
+                              className="rounded-2xl border border-black/[0.08] bg-white px-4 py-3.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex min-w-0 items-center gap-3">
+                                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#fafafa] text-[#18181b]">
+                                    <Plug className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <h4 className="text-sm font-semibold text-[#18181b]">
+                                        {server.name}
+                                      </h4>
+                                      <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-[#52525b]">
+                                        {server.transport}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                        <CheckCircle2 className="h-3 w-3" />
+                                        已对接
+                                      </span>
+                                      {server.toolCount > 0 && (
+                                        <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#52525b]">
+                                          {server.toolCount} 个工具
+                                        </span>
+                                      )}
+                                    </div>
+                                    {server.endpointSummary && (
+                                      <p
+                                        className="mt-1 truncate font-mono text-[11px] text-[#71717a]"
+                                        title={server.endpointSummary}
+                                      >
+                                        {server.endpointSummary}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleVerifyMcp(server)}
+                                    disabled={isVerifying || isDeleting || savingMcp}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#3f3f46] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                                  >
+                                    {isVerifying ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <RefreshCw className="h-3 w-3" />
+                                    )}
+                                    <span>{isVerifying ? "校验中…" : "重新校验"}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditMcpForm(server)}
+                                    disabled={isVerifying || isDeleting || savingMcp}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#3f3f46] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    <span>编辑</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteMcp(server)}
+                                    disabled={isVerifying || isDeleting || savingMcp}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                                  >
+                                    {isDeleting ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-3 w-3" />
+                                    )}
+                                    <span>删除</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Add / Edit MCP Form */}
+                    {(showMcpForm || mcpServers.length === 0) && (
+                      <div className="overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
+                        <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-3.5">
+                          <div className="flex items-center gap-2">
+                            <Plug className="h-4 w-4 text-[#18181b]" />
+                            <h4 className="text-sm font-semibold text-[#18181b]">
+                              {editingMcpId ? "编辑 MCP 配置" : "添加 MCP"}
+                            </h4>
+                          </div>
+                          {mcpServers.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowMcpForm(false);
+                                setEditingMcpId(null);
+                                setMcpNameInput("");
+                                setMcpConfigInput("");
+                                setMcpError("");
+                              }}
+                              disabled={savingMcp}
+                              className="text-xs text-[#71717a] transition hover:text-[#18181b]"
+                            >
+                              收起
+                            </button>
+                          )}
+                        </div>
+
                         <form
-                          onSubmit={(e) => void handleSubmitApiKey(e)}
-                          className="space-y-3"
+                          onSubmit={(e) => void handleSubmitMcp(e)}
+                          className="space-y-3.5 p-5"
                         >
                           <div>
                             <label
-                              htmlFor="settings-knowledge-space-id"
+                              htmlFor="settings-mcp-name"
                               className="mb-1.5 block text-xs font-medium text-[#3f3f46]"
                             >
-                              Space-Id
+                              MCP 名称
                             </label>
                             <input
-                              id="settings-knowledge-space-id"
+                              id="settings-mcp-name"
                               type="text"
-                              value={spaceIdInput}
+                              value={mcpNameInput}
                               onChange={(e) => {
-                                setSpaceIdInput(e.target.value);
-                                if (knowledgeError) setKnowledgeError("");
+                                setMcpNameInput(e.target.value);
+                                if (mcpError) setMcpError("");
                               }}
-                              disabled={connectingKey}
-                              placeholder="填写代码助手 Space-Id（例如 fd2dcdba-...）"
+                              disabled={savingMcp}
+                              placeholder="自定义名称（例如：代码助手、钉钉文档；留空将自动使用配置键名）"
                               autoComplete="off"
-                              className="w-full rounded-xl border border-black/[0.12] bg-white px-3.5 py-2 font-mono text-xs text-[#18181b] placeholder:font-sans placeholder:text-[#a1a1aa] focus:border-[#18181b] focus:outline-none disabled:opacity-50"
+                              className="w-full rounded-xl border border-black/[0.12] bg-white px-3.5 py-2 text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:border-[#18181b] focus:outline-none disabled:opacity-50"
                             />
                           </div>
 
                           <div>
-                            <label
-                              htmlFor="settings-knowledge-key"
-                              className="mb-1.5 block text-xs font-medium text-[#3f3f46]"
-                            >
-                              API-Key
-                            </label>
-                            <input
-                              id="settings-knowledge-key"
-                              type="password"
-                              value={apiKeyInput}
+                            <div className="mb-1.5 flex items-center justify-between">
+                              <label
+                                htmlFor="settings-mcp-config"
+                                className="text-xs font-medium text-[#3f3f46]"
+                              >
+                                MCP 配置代码（JSON）
+                              </label>
+                              <span className="text-[11px] text-[#a1a1aa]">
+                                支持直接粘贴 mcpServers JSON 或单条配置
+                              </span>
+                            </div>
+                            <textarea
+                              id="settings-mcp-config"
+                              rows={8}
+                              value={mcpConfigInput}
                               onChange={(e) => {
-                                setApiKeyInput(e.target.value);
-                                if (knowledgeError) setKnowledgeError("");
+                                setMcpConfigInput(e.target.value);
+                                if (mcpError) setMcpError("");
                               }}
-                              disabled={connectingKey}
-                              placeholder="填写代码助手 API-Key（sk-...）"
-                              autoComplete="off"
-                              className="w-full rounded-xl border border-black/[0.12] bg-white px-3.5 py-2 font-mono text-xs text-[#18181b] placeholder:font-sans placeholder:text-[#a1a1aa] focus:border-[#18181b] focus:outline-none disabled:opacity-50"
+                              disabled={savingMcp}
+                              spellCheck={false}
+                              placeholder={
+                                editingMcpId
+                                  ? "粘贴新的 MCP JSON 配置以替换；仅修改名称时可留空，点击连接并校验将沿用原配置"
+                                  : `{\n  "mcpServers": {\n    "my-mcp": {\n      "url": "https://example.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ..."\n      }\n    }\n  }\n}`
+                              }
+                              className="w-full resize-y rounded-xl border border-black/[0.12] bg-[#fafafa] px-3.5 py-2.5 font-mono text-xs leading-relaxed text-[#18181b] placeholder:text-[#a1a1aa] focus:border-[#18181b] focus:bg-white focus:outline-none disabled:opacity-50"
                             />
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             <button
                               type="submit"
                               disabled={
-                                !spaceIdInput.trim() || !apiKeyInput.trim() || connectingKey
+                                (!mcpConfigInput.trim() && !editingMcpId) || savingMcp
                               }
                               className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:cursor-not-allowed disabled:opacity-45"
                             >
-                              {connectingKey ? (
+                              {savingMcp ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : (
-                                <KeyRound className="h-3.5 w-3.5" />
+                                <Plug className="h-3.5 w-3.5" />
                               )}
-                              <span>{connectingKey ? "校验中…" : "连接并校验"}</span>
+                              <span>{savingMcp ? "连接校验中…" : "连接并校验"}</span>
                             </button>
-                            {knowledgeConnected && editingKey && (
+                            {mcpServers.length > 0 && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setEditingKey(false);
-                                  setSpaceIdInput(knowledgeSpaceId);
-                                  setApiKeyInput("");
-                                  setKnowledgeError("");
+                                  setShowMcpForm(false);
+                                  setEditingMcpId(null);
+                                  setMcpNameInput("");
+                                  setMcpConfigInput("");
+                                  setMcpError("");
                                 }}
-                                disabled={connectingKey}
+                                disabled={savingMcp}
                                 className="rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs font-medium text-[#52525b] transition hover:bg-[#f4f4f5]"
                               >
                                 取消
@@ -1234,63 +1584,9 @@ export function SettingsModal({
                             )}
                           </div>
                         </form>
-                      ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/[0.07] bg-[#fafafa] px-4 py-3">
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="w-16 shrink-0 text-[#71717a]">Space-Id</span>
-                              <span className="truncate font-mono text-[#18181b]">
-                                {knowledgeSpaceId}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="w-16 shrink-0 text-[#71717a]">API-Key</span>
-                              <span className="inline-flex items-center gap-1.5 font-mono text-[#18181b]">
-                                <KeyRound className="h-3 w-3 text-[#71717a]" />
-                                {knowledgeApiKeyMasked}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSpaceIdInput(knowledgeSpaceId);
-                                setApiKeyInput("");
-                                setEditingKey(true);
-                                setKnowledgeError("");
-                                setKnowledgeSuccess("");
-                              }}
-                              disabled={connectingKey}
-                              className="rounded-lg border border-black/[0.1] bg-white px-3 py-1.5 text-xs font-medium text-[#3f3f46] transition hover:bg-[#f4f4f5] disabled:opacity-50"
-                            >
-                              修改配置
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDisconnect()}
-                              disabled={connectingKey}
-                              className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-50"
-                            >
-                              {connectingKey ? "处理中…" : "断开连接"}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {knowledgeError && (
-                        <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
-                          {knowledgeError}
-                        </div>
-                      )}
-                      {knowledgeSuccess && (
-                        <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-700">
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{knowledgeSuccess}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             ) : activeTab === "local-kb" ? (
@@ -1438,6 +1734,10 @@ export function SettingsModal({
                   </div>
                 )}
               </div>
+            ) : activeTab === "helpdesk" ? (
+              <HelpdeskForm config={config} onSaveConfig={onSaveConfig} />
+            ) : activeTab === "inbound-mcp" ? (
+              <InboundMcpCard />
             ) : (
               <AppUpdatePanel />
             )}

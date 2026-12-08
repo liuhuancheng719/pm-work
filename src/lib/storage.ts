@@ -1,10 +1,14 @@
+import crypto from "node:crypto";
 import fs from "fs/promises";
 import path from "path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { DEFAULT_HELPDESK_MCP_URL, DEFAULT_HELPDESK_STATUS_FILTER } from "@/types/workbench";
 import type {
   AgentCliId,
   AgentPreference,
   AgentReasoningEffort,
+  McpServerConfig,
+  PublicMcpServerConfig,
   WorkbenchConfig,
 } from "@/types/workbench";
 
@@ -58,12 +62,112 @@ function normalizeAgentPreferences(
   return result;
 }
 
+function normalizeStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const key = k.trim();
+    if (!key || v === undefined || v === null) continue;
+    out[key] = typeof v === "string" ? v : String(v);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeMcpServers(value: unknown): McpServerConfig[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: McpServerConfig[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim().slice(0, 80) : "";
+    const name = typeof rec.name === "string" ? rec.name.trim().slice(0, 60) : "";
+    const transport = rec.transport === "stdio" ? "stdio" : rec.transport === "http" ? "http" : null;
+    if (!id || !name || !transport || seen.has(id)) continue;
+    seen.add(id);
+
+    const url = typeof rec.url === "string" ? rec.url.trim() : undefined;
+    const command = typeof rec.command === "string" ? rec.command.trim() : undefined;
+    if (transport === "http" && !url) continue;
+    if (transport === "stdio" && !command) continue;
+
+    const args = Array.isArray(rec.args)
+      ? rec.args.filter((a): a is string => typeof a === "string")
+      : undefined;
+    const toolNames = Array.isArray(rec.toolNames)
+      ? rec.toolNames.filter((t): t is string => typeof t === "string").slice(0, 200)
+      : [];
+    const toolCount =
+      typeof rec.toolCount === "number" && Number.isFinite(rec.toolCount)
+        ? Math.max(0, Math.floor(rec.toolCount))
+        : toolNames.length;
+
+    result.push({
+      id,
+      name,
+      rawConfig: typeof rec.rawConfig === "string" ? rec.rawConfig : "",
+      transport,
+      url: transport === "http" ? url : undefined,
+      headers: transport === "http" ? normalizeStringRecord(rec.headers) : undefined,
+      command: transport === "stdio" ? command : undefined,
+      args: transport === "stdio" ? args : undefined,
+      env: transport === "stdio" ? normalizeStringRecord(rec.env) : undefined,
+      toolNames,
+      toolCount,
+      connectedAt: typeof rec.connectedAt === "string" ? rec.connectedAt : "",
+    });
+  }
+  return result;
+}
+
+export function toPublicMcpServer(server: McpServerConfig): PublicMcpServerConfig {
+  const endpointSummary =
+    server.transport === "http"
+      ? server.url || ""
+      : [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
+  return {
+    id: server.id,
+    name: server.name,
+    transport: server.transport,
+    endpointSummary,
+    toolNames: server.toolNames ?? [],
+    toolCount: server.toolCount ?? server.toolNames?.length ?? 0,
+    connectedAt: server.connectedAt || "",
+  };
+}
+
 const DATA_DIR = getWorkbenchDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 
+function normalizeHelpdeskConfig(config: WorkbenchConfig | Record<string, unknown>) {
+  const trim = (value: unknown, fallback = "") =>
+    typeof value === "string" ? value.trim() : fallback;
+  return {
+    helpdeskApiKey: trim(config.helpdeskApiKey),
+    helpdeskPmName: trim(config.helpdeskPmName),
+    helpdeskPmId: trim(config.helpdeskPmId),
+    helpdeskStatusFilter: trim(config.helpdeskStatusFilter, DEFAULT_HELPDESK_STATUS_FILTER),
+    helpdeskModuleFilter: trim(config.helpdeskModuleFilter),
+    helpdeskMcpUrl: trim(config.helpdeskMcpUrl) || DEFAULT_HELPDESK_MCP_URL,
+  };
+}
+
+export function toPublicHelpdeskConfig(config: WorkbenchConfig) {
+  const { helpdeskApiKey, ...fields } = normalizeHelpdeskConfig(config);
+  return {
+    ...fields,
+    helpdeskConfigured: Boolean(helpdeskApiKey && fields.helpdeskPmName),
+    helpdeskApiKeyMasked: maskApiKey(helpdeskApiKey),
+  };
+}
+
 function createDefaultConfig(): WorkbenchConfig {
   return {
+    ...normalizeHelpdeskConfig({}),
     recentCodeDirs: [],
+    mcpServers: [],
+    inboundMcpEnabled: true,
+    inboundMcpToken: "",
     knowledgeSpaceId: "",
     knowledgeApiKey: "",
     knowledgeRepoCount: 0,
@@ -74,11 +178,34 @@ function createDefaultConfig(): WorkbenchConfig {
   };
 }
 
+export function generateInboundMcpToken(): string {
+  return `pmw_${crypto.randomBytes(24).toString("hex")}`;
+}
+
+export async function ensureInboundMcpConfig(): Promise<{
+  enabled: boolean;
+  token: string;
+}> {
+  const current = await readConfig();
+  const enabled = current.inboundMcpEnabled !== false;
+  let token = current.inboundMcpToken?.trim() || "";
+  if (!token) {
+    token = generateInboundMcpToken();
+    await writeConfig({
+      ...current,
+      inboundMcpEnabled: enabled,
+      inboundMcpToken: token,
+    });
+  }
+  return { enabled, token };
+}
+
 export function maskApiKey(key: string): string {
   const clean = key.trim();
   if (!clean) return "";
+  if (clean.length <= 3) return "•••";
   if (clean.length <= 10) return `${clean.slice(0, 3)}…`;
-  return `${clean.slice(0, 7)}…${clean.slice(-4)}`;
+  return `${clean.slice(0, Math.min(7, clean.length - 5))}…${clean.slice(-4)}`;
 }
 
 function normalizeRecentCodeDirs(value: unknown): string[] {
@@ -114,12 +241,56 @@ export async function readConfig(): Promise<WorkbenchConfig> {
       return defaults;
     }
     const record = parsed as Record<string, unknown>;
+    const legacySpaceId =
+      typeof record.knowledgeSpaceId === "string" ? record.knowledgeSpaceId.trim() : "";
+    const legacyApiKey =
+      typeof record.knowledgeApiKey === "string" ? record.knowledgeApiKey.trim() : "";
+    let mcpServers = normalizeMcpServers(record.mcpServers);
+    // Migrate legacy code-assistant config into mcpServers if mcpServers is not yet set
+    if (record.mcpServers === undefined && legacySpaceId && legacyApiKey) {
+      const legacyUrl =
+        process.env.KNOWLEDGE_MCP_URL?.trim() || "http://192.168.222.51/mcp/";
+      mcpServers = [
+        {
+          id: "legacy-knowledge-mcp",
+          name: "代码助手",
+          rawConfig: JSON.stringify(
+            {
+              mcpServers: {
+                "knowledge-mcp": {
+                  url: legacyUrl,
+                  headers: {
+                    "X-API-Key": legacyApiKey,
+                    "X-Space-Id": legacySpaceId,
+                  },
+                },
+              },
+            },
+            null,
+            2
+          ),
+          transport: "http",
+          url: legacyUrl,
+          headers: {
+            "X-API-Key": legacyApiKey,
+            "X-Space-Id": legacySpaceId,
+          },
+          toolNames: ["list_knowledge_bases", "search_codes", "search_experiences"],
+          toolCount: 3,
+          connectedAt: "",
+        },
+      ];
+    }
     return {
+      ...normalizeHelpdeskConfig(record),
       recentCodeDirs: normalizeRecentCodeDirs(record.recentCodeDirs),
-      knowledgeSpaceId:
-        typeof record.knowledgeSpaceId === "string" ? record.knowledgeSpaceId.trim() : "",
-      knowledgeApiKey:
-        typeof record.knowledgeApiKey === "string" ? record.knowledgeApiKey.trim() : "",
+      mcpServers,
+      inboundMcpEnabled:
+        typeof record.inboundMcpEnabled === "boolean" ? record.inboundMcpEnabled : true,
+      inboundMcpToken:
+        typeof record.inboundMcpToken === "string" ? record.inboundMcpToken.trim() : "",
+      knowledgeSpaceId: legacySpaceId,
+      knowledgeApiKey: legacyApiKey,
       knowledgeRepoCount:
         typeof record.knowledgeRepoCount === "number" &&
         Number.isFinite(record.knowledgeRepoCount)
@@ -139,7 +310,13 @@ export async function readConfig(): Promise<WorkbenchConfig> {
 
 export async function writeConfig(config: WorkbenchConfig): Promise<void> {
   const sanitized: WorkbenchConfig = {
+    ...normalizeHelpdeskConfig(config),
     recentCodeDirs: normalizeRecentCodeDirs(config.recentCodeDirs),
+    mcpServers: normalizeMcpServers(config.mcpServers),
+    inboundMcpEnabled:
+      typeof config.inboundMcpEnabled === "boolean" ? config.inboundMcpEnabled : true,
+    inboundMcpToken:
+      typeof config.inboundMcpToken === "string" ? config.inboundMcpToken.trim() : "",
     knowledgeSpaceId:
       typeof config.knowledgeSpaceId === "string" ? config.knowledgeSpaceId.trim() : "",
     knowledgeApiKey:
@@ -157,4 +334,16 @@ export async function writeConfig(config: WorkbenchConfig): Promise<void> {
     agentPreferences: normalizeAgentPreferences(config.agentPreferences),
   };
   await writeJsonAtomic(CONFIG_FILE, sanitized);
+}
+
+let configUpdates = Promise.resolve();
+
+export function updateConfig(apply: (current: WorkbenchConfig) => WorkbenchConfig) {
+  const update = configUpdates.then(async () => {
+    const updated = apply(await readConfig());
+    await writeConfig(updated);
+    return updated;
+  });
+  configUpdates = update.then(() => {}, () => {});
+  return update;
 }

@@ -8,11 +8,11 @@ import {
   ChevronDown,
   ChevronUp,
   CircleHelp,
-  Code2,
   FileText,
   GitBranch,
   Layout,
   Loader2,
+  Plug,
   RotateCcw,
   Settings,
   Sparkles,
@@ -22,6 +22,7 @@ import type {
   ClarificationAnswer,
   CodeMatchItem,
   PromptField,
+  PublicMcpServerConfig,
   WorkflowState,
 } from "@/types/workbench";
 
@@ -31,12 +32,11 @@ export interface Step1RequirementProps {
   requirement: string;
   onRequirementChange: (value: string) => void;
   renderPromptActions: (field: PromptField) => React.ReactNode;
-  enableCodeMatch: boolean;
-  knowledgeConnected: boolean;
+  mcpServers: PublicMcpServerConfig[];
+  enabledMcpIds: string[];
   codeMatch: { requirement: string; codeDir: string; matches: CodeMatchItem[] } | null;
-  needsCodeConnection: boolean;
-  onToggleCodeMatch: (enabled: boolean) => void;
-  onOpenKnowledgeSettings: () => void;
+  onToggleMcp: (id: string, enabled: boolean) => void;
+  onOpenMcpSettings: () => void;
   onAnalyzeCode: () => void;
   enableLocalKnowledge: boolean;
   localKnowledgeDir: string;
@@ -67,12 +67,11 @@ export function Step1Requirement({
   requirement,
   onRequirementChange,
   renderPromptActions,
-  enableCodeMatch,
-  knowledgeConnected,
+  mcpServers,
+  enabledMcpIds,
   codeMatch,
-  needsCodeConnection,
-  onToggleCodeMatch,
-  onOpenKnowledgeSettings,
+  onToggleMcp,
+  onOpenMcpSettings,
   onAnalyzeCode,
   enableLocalKnowledge,
   localKnowledgeDir,
@@ -105,10 +104,7 @@ export function Step1Requirement({
   const clarificationReady = Boolean(clarification?.complete && !clarificationStale);
   const skipDisabled = Boolean(busy || listening || !hasRequirement);
   const primaryDisabled = Boolean(
-    busy || listening || needsCodeConnection || needsLocalKnowledgeDir || !hasRequirement
-  );
-  const codeSearchDisabled = Boolean(
-    busy || listening || needsCodeConnection || !hasRequirement
+    busy || listening || needsLocalKnowledgeDir || !hasRequirement
   );
   const localKbSearchDisabled = Boolean(
     busy || listening || needsLocalKnowledgeDir || !hasRequirement
@@ -175,130 +171,120 @@ export function Step1Requirement({
           </div>
         </div>
 
-        {/* Code Assistant & Local Knowledge Base Switches Card */}
+        {/* MCP & Local Knowledge Base Switches Card */}
         <div className="mac-subcard mt-4 divide-y divide-black/[0.06] px-3.5 sm:px-4">
-          {/* Row 1: Code Assistant */}
+          {/* Section 1: MCP */}
           <div className="py-3.5">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex items-center gap-2 text-xs font-semibold text-[#18181b]">
-                <Code2 className="h-4 w-4 text-[#52525b]" />
-                关联代码助手
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={enableCodeMatch}
-                aria-label="是否关联代码助手"
-                disabled={Boolean(busy)}
-                onClick={() => onToggleCodeMatch(!enableCodeMatch)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
-                  enableCodeMatch ? "bg-[#18181b]" : "bg-black/15"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                    enableCodeMatch ? "translate-x-5" : "translate-x-0"
-                  }`}
-                />
-              </button>
+            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
+              <Plug className="h-3.5 w-3.5 text-[#52525b]" />
+              <span>关联 MCP</span>
             </div>
 
-            {enableCodeMatch && (
-              <div className="mt-3 space-y-2.5 border-t border-black/[0.06] pt-3">
-                {!knowledgeConnected ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
-                    <span>尚未对接代码助手，请前往设置完成关联后再检索代码。</span>
-                    <button
-                      type="button"
-                      onClick={onOpenKnowledgeSettings}
-                      disabled={Boolean(busy)}
-                      className="mac-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
+            {mcpServers.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <span className="text-xs text-[#71717a]">暂未配置任何 MCP 服务</span>
+                <button
+                  type="button"
+                  onClick={onOpenMcpSettings}
+                  disabled={Boolean(busy)}
+                  className="mac-btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  前往设置添加
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2.5">
+                {mcpServers.map((server) => {
+                  const enabled = enabledMcpIds.includes(server.id);
+                  const connected = Boolean(server.connectedAt || server.toolCount > 0);
+                  return (
+                    <div
+                      key={server.id}
+                      title={connected ? "MCP 已连接" : "MCP 未连接或校验失败"}
+                      className={`inline-flex items-center gap-2.5 rounded-xl border px-3 py-1.5 transition-colors ${
+                        connected
+                          ? enabled
+                            ? "border-emerald-300 bg-emerald-50/70"
+                            : "border-emerald-200/80 bg-emerald-50/35"
+                          : "border-red-200/80 bg-red-50/40"
+                      }`}
                     >
-                      <Settings className="h-3.5 w-3.5" />
-                      前往设置关联
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#52525b]">
-                      <span>已对接代码助手，可结合代码库辅助澄清与流程图生成。</span>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          connected ? "bg-emerald-500" : "bg-red-400"
+                        }`}
+                      />
+                      <span
+                        className={`text-xs font-medium ${
+                          connected ? "text-emerald-950" : "text-red-900"
+                        }`}
+                      >
+                        {server.name}
+                      </span>
                       <button
                         type="button"
-                        onClick={onOpenKnowledgeSettings}
+                        role="switch"
+                        aria-checked={enabled}
+                        aria-label={`是否启用 ${server.name}`}
                         disabled={Boolean(busy)}
-                        className="mac-btn-subtle px-2.5 py-1 text-[11px]"
+                        onClick={() => onToggleMcp(server.id, !enabled)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
+                          enabled
+                            ? connected
+                              ? "bg-emerald-600"
+                              : "bg-red-500"
+                            : "bg-black/15"
+                        }`}
                       >
-                        去设置管理
+                        <span
+                          aria-hidden="true"
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                            enabled ? "translate-x-4" : "translate-x-0"
+                          }`}
+                        />
                       </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={onAnalyzeCode}
-                      disabled={codeSearchDisabled}
-                      className="mac-btn-accent px-4 py-2"
-                    >
-                      {busy === "analyze-code" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Code2 className="h-3.5 w-3.5" />
-                      )}
-                      检索相关代码
-                    </button>
-                  </div>
-                )}
-
-                {codeMatch && (
-                  <div className="mac-subcard p-3 text-xs text-[#18181b]">
-                    <p className="font-semibold text-[#18181b]">
-                      {codeMatch.matches.length
-                        ? `已检索到 ${codeMatch.matches.length} 条相关代码与经验`
-                        : "未检索到相关代码片段"}
-                    </p>
-                    {codeMatch.matches.length > 0 && (
-                      <ul className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-[#3f3f46]">
-                        {codeMatch.matches.map(({ filePath }) => (
-                          <li
-                            key={filePath}
-                            className="break-all rounded-lg border border-black/[0.08] bg-white/75 px-2.5 py-1"
-                          >
-                            {filePath}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Row 2: Local Knowledge Base */}
+          {/* Section 2: Knowledge Base */}
           <div className="py-3.5">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex items-center gap-2 text-xs font-semibold text-[#18181b]">
-                <BookOpen className="h-4 w-4 text-[#52525b]" />
-                关联本地知识库
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={enableLocalKnowledge}
-                aria-label="是否关联本地知识库"
-                disabled={Boolean(busy)}
-                onClick={() => onToggleLocalKnowledge(!enableLocalKnowledge)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
-                  enableLocalKnowledge ? "bg-[#18181b]" : "bg-black/15"
+            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
+              <BookOpen className="h-3.5 w-3.5 text-[#52525b]" />
+              <span>关联知识库</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                className={`inline-flex items-center gap-2.5 rounded-xl border px-3 py-1.5 transition-colors ${
+                  enableLocalKnowledge
+                    ? "border-[#18181b]/25 bg-white shadow-2xs"
+                    : "border-black/[0.08] bg-white/75"
                 }`}
               >
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                    enableLocalKnowledge ? "translate-x-5" : "translate-x-0"
+                <span className="text-xs font-medium text-[#18181b]">本地知识库</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableLocalKnowledge}
+                  aria-label="是否关联本地知识库"
+                  disabled={Boolean(busy)}
+                  onClick={() => onToggleLocalKnowledge(!enableLocalKnowledge)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
+                    enableLocalKnowledge ? "bg-[#18181b]" : "bg-black/15"
                   }`}
-                />
-              </button>
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                      enableLocalKnowledge ? "translate-x-4" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             {enableLocalKnowledge && (
@@ -397,11 +383,9 @@ export function Step1Requirement({
                   ? "正在检查还有哪些问题需要确认…"
                   : roundCount > 0
                     ? "未填项将自动按默认处理，可继续追问或直接进入下一步。"
-                    : needsCodeConnection
-                      ? "请先填写 API-Key 完成代码助手对接，或关闭关联开关后再开始澄清。"
-                      : needsLocalKnowledgeDir
-                        ? "请先在「设置 → 知识库」中选择本地知识库目录，或关闭关联开关后再开始澄清。"
-                        : "可选：让 AI 帮你查漏补缺，理清边界规则。"}
+                    : needsLocalKnowledgeDir
+                      ? "请先在「设置 → 知识库」中选择本地知识库目录，或关闭关联开关后再开始澄清。"
+                      : "可选：让 AI 帮你查漏补缺，理清边界规则。"}
               </p>
             )}
           </div>

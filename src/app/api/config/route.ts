@@ -3,19 +3,22 @@ import path from "path";
 import { NextResponse } from "next/server";
 import { isAgentInstalled } from "@/lib/agents";
 import { withApiLogging } from "@/lib/logger";
-import { maskApiKey, readConfig, writeConfig } from "@/lib/storage";
+import { maskApiKey, readConfig, toPublicHelpdeskConfig, toPublicMcpServer, updateConfig } from "@/lib/storage";
 import type { PublicWorkbenchConfig, WorkbenchConfig } from "@/types/workbench";
 
 function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
+  const mcpServers = (config.mcpServers ?? []).map(toPublicMcpServer);
   const spaceId = config.knowledgeSpaceId?.trim() || "";
   const key = config.knowledgeApiKey?.trim() || "";
-  const connected = Boolean(spaceId && key);
+  const connected = mcpServers.length > 0 || Boolean(spaceId && key);
   const selectedAgentId = config.selectedAgentId || "";
   return {
+    ...toPublicHelpdeskConfig(config),
+    mcpServers,
     knowledgeConnected: connected,
-    knowledgeSpaceId: connected ? spaceId : "",
-    knowledgeApiKeyMasked: connected ? maskApiKey(key) : "",
-    knowledgeRepoCount: connected ? config.knowledgeRepoCount ?? 0 : 0,
+    knowledgeSpaceId: spaceId,
+    knowledgeApiKeyMasked: key ? maskApiKey(key) : "",
+    knowledgeRepoCount: config.knowledgeRepoCount ?? 0,
     localKnowledgeDir: config.localKnowledgeDir?.trim() || "",
     prdArchiveDir: config.prdArchiveDir?.trim() || "",
     selectedAgentId,
@@ -52,8 +55,7 @@ export const GET = withApiLogging("config", async () => {
 
 export const POST = withApiLogging("config", async (req: Request) => {
   try {
-    const body = (await req.json()) as Partial<WorkbenchConfig>;
-    const current = await readConfig();
+    const body = (await req.json()) as Partial<WorkbenchConfig> & { clearHelpdeskApiKey?: boolean };
     const nextLocalKnowledgeDir = await validateOptionalDir(
       body?.localKnowledgeDir,
       "本地知识库目录"
@@ -62,17 +64,30 @@ export const POST = withApiLogging("config", async (req: Request) => {
       body?.prdArchiveDir,
       "PRD 沉淀目录"
     );
-    const updated: WorkbenchConfig = {
+    const helpdeskPatch: Partial<WorkbenchConfig> = {};
+    for (const field of [
+      "helpdeskPmName", "helpdeskPmId", "helpdeskStatusFilter",
+      "helpdeskModuleFilter", "helpdeskMcpUrl",
+    ] as const) {
+      const value = body?.[field];
+      if (value === undefined) continue;
+      if (typeof value !== "string") throw new Error(`${field} 格式无效`);
+      helpdeskPatch[field] = value.trim();
+    }
+    if (body?.clearHelpdeskApiKey === true) {
+      helpdeskPatch.helpdeskApiKey = "";
+    } else if (typeof body?.helpdeskApiKey === "string" && body.helpdeskApiKey.trim()) {
+      helpdeskPatch.helpdeskApiKey = body.helpdeskApiKey.trim();
+    }
+    const updated = await updateConfig((current) => ({
       ...current,
+      ...helpdeskPatch,
       recentCodeDirs: Array.isArray(body?.recentCodeDirs)
         ? body.recentCodeDirs.filter((dir): dir is string => typeof dir === "string")
         : current.recentCodeDirs,
-      localKnowledgeDir:
-        nextLocalKnowledgeDir !== undefined ? nextLocalKnowledgeDir : current.localKnowledgeDir,
-      prdArchiveDir:
-        nextPrdArchiveDir !== undefined ? nextPrdArchiveDir : current.prdArchiveDir,
-    };
-    await writeConfig(updated);
+      localKnowledgeDir: nextLocalKnowledgeDir ?? current.localKnowledgeDir,
+      prdArchiveDir: nextPrdArchiveDir ?? current.prdArchiveDir,
+    }));
     return NextResponse.json(toPublicConfig(updated));
   } catch (err) {
     return NextResponse.json(

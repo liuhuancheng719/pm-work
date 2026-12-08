@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isAgentInstalled } from "@/lib/agents";
 import { verifyKnowledgeMcpConnection } from "@/lib/knowledge-mcp";
 import { withApiLogging } from "@/lib/logger";
-import { maskApiKey, readConfig, writeConfig } from "@/lib/storage";
+import { maskApiKey, readConfig, toPublicHelpdeskConfig, toPublicMcpServer, writeConfig } from "@/lib/storage";
 import type { PublicWorkbenchConfig } from "@/types/workbench";
 
 export const POST = withApiLogging("knowledge/connect", async (req: Request) => {
@@ -35,6 +35,8 @@ export const POST = withApiLogging("knowledge/connect", async (req: Request) => 
 
     const selectedAgentId = current.selectedAgentId || "";
     const result: PublicWorkbenchConfig = {
+      ...toPublicHelpdeskConfig(current),
+      mcpServers: (current.mcpServers ?? []).map(toPublicMcpServer),
       knowledgeConnected: true,
       knowledgeSpaceId: spaceId,
       knowledgeApiKeyMasked: maskApiKey(apiKey),
@@ -63,6 +65,8 @@ export const DELETE = withApiLogging("knowledge/disconnect", async () => {
   });
   const selectedAgentId = current.selectedAgentId || "";
   const result: PublicWorkbenchConfig = {
+    ...toPublicHelpdeskConfig(current),
+    mcpServers: (current.mcpServers ?? []).map(toPublicMcpServer),
     knowledgeConnected: false,
     knowledgeSpaceId: "",
     knowledgeApiKeyMasked: "",

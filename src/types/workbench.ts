@@ -45,8 +45,47 @@ export interface AgentCliStatus {
   preference: AgentPreference;
 }
 
+export type McpTransportType = "http" | "stdio";
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  rawConfig: string;
+  transport: McpTransportType;
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  toolNames?: string[];
+  toolCount?: number;
+  connectedAt?: string;
+}
+
+export interface PublicMcpServerConfig {
+  id: string;
+  name: string;
+  transport: McpTransportType;
+  endpointSummary: string;
+  toolNames: string[];
+  toolCount: number;
+  connectedAt: string;
+}
+
+export const DEFAULT_HELPDESK_STATUS_FILTER = "复审通过,待确认";
+export const DEFAULT_HELPDESK_MCP_URL = "https://helpdesk.tcsl.com.cn/mcp";
+
 export interface WorkbenchConfig {
+  helpdeskApiKey?: string;
+  helpdeskPmName?: string;
+  helpdeskPmId?: string;
+  helpdeskStatusFilter?: string;
+  helpdeskModuleFilter?: string;
+  helpdeskMcpUrl?: string;
   recentCodeDirs: string[];
+  mcpServers?: McpServerConfig[];
+  inboundMcpEnabled?: boolean;
+  inboundMcpToken?: string;
   knowledgeSpaceId?: string;
   knowledgeApiKey?: string;
   knowledgeRepoCount?: number;
@@ -57,6 +96,14 @@ export interface WorkbenchConfig {
 }
 
 export interface PublicWorkbenchConfig {
+  helpdeskConfigured: boolean;
+  helpdeskApiKeyMasked: string;
+  helpdeskPmName: string;
+  helpdeskPmId: string;
+  helpdeskStatusFilter: string;
+  helpdeskModuleFilter: string;
+  helpdeskMcpUrl: string;
+  mcpServers: PublicMcpServerConfig[];
   knowledgeConnected: boolean;
   knowledgeSpaceId: string;
   knowledgeApiKeyMasked: string;
@@ -96,6 +143,48 @@ export interface ClarificationAnswer {
   skipped?: boolean;
 }
 
+export type IntakeSourceType = "helpdesk" | "other";
+export type IntakePoolStatus =
+  | "clarifying"
+  | "clarified"
+  | "in_workbench"
+  | "suspended"
+  | "rejected"
+  | "completed";
+
+export interface IntakeTicket {
+  id: string;
+  source_type: IntakeSourceType;
+  source_label: string;
+  title: string;
+  content: string;
+  helpdesk_status: string;
+  pool_status: IntakePoolStatus;
+  product: string;
+  module: string;
+  submitter: string;
+  dept: string;
+  created_at: string;
+  examiner: string | null;
+  examiner_at: string | null;
+  reviewer: string | null;
+  reviewer_at: string | null;
+  helpdesk_url: string;
+  code_checked: boolean;
+  code_findings: string[];
+  clarification: { complete: boolean; rounds: ClarificationAnswer[][] };
+  pm_note: string;
+  workbench_title: string;
+  prd_file: string;
+  pm_work_id?: string;
+  status_reason?: string;
+}
+
+export interface IntakePoolData {
+  updated_at: string;
+  tickets: IntakeTicket[];
+}
+
 export interface PrototypeCaptureItem {
   id: string;
   title: string;
@@ -123,17 +212,21 @@ export interface PrdHistoryRecord extends PrdHistoryMeta {
 }
 
 export type RequirementPoolStatus = "pending" | "suspended";
+export type RequirementPoolSource = "manual" | "mcp";
 
 export interface RequirementPoolMeta {
   id: string;
   title: string;
   status: RequirementPoolStatus;
   currentStep?: WorkflowStep;
+  contentPreview?: string;
+  source?: RequirementPoolSource;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface RequirementPoolRecord extends RequirementPoolMeta {
+  content?: string;
   snapshot: WorkflowState | null;
   unlockedSteps: WorkflowStep[];
 }
@@ -185,7 +278,8 @@ export interface WorkflowState {
     rounds: ClarificationAnswer[][];
     complete: boolean;
   } | null;
-  // Optional code match & local knowledge base match
+  // Optional MCP & local knowledge base match
+  enabledMcpIds?: string[];
   enableCodeMatch: boolean;
   codeDir: string;
   codeMatchResult: { requirement: string; codeDir: string; matches: CodeMatchItem[] } | null;

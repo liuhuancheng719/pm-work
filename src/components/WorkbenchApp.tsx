@@ -25,11 +25,12 @@ import {
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
 import { ExpandToggleButton, handleCardLightMove } from "@/components/ExpandDock";
+import { IntakeDesk } from "@/components/IntakeDesk";
 import { LiquidStepper } from "@/components/LiquidStepper";
 import { MermaidViewer } from "@/components/MermaidViewer";
 import { PrdHistoryModal } from "@/components/PrdHistoryModal";
 import { RequirementPoolModal } from "@/components/RequirementPoolModal";
-import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
+import { SettingsModal, type SettingsPatch, type SettingsTab } from "@/components/SettingsModal";
 import { Step1Requirement } from "@/components/steps/Step1Requirement";
 import { Step3Prototype } from "@/components/steps/Step3Prototype";
 import { Step4Prd } from "@/components/steps/Step4Prd";
@@ -43,6 +44,7 @@ import {
 import {
   clearWorkbenchDraft,
   getWorkflowContentFingerprint,
+  createInitialState,
   hydrateWorkflowState,
   loadHistoryUnreadCount,
   loadWorkbenchDraft,
@@ -50,6 +52,7 @@ import {
   saveHistoryUnreadCount,
   saveWorkbenchDraft,
 } from "@/lib/workbench-draft";
+import { DEFAULT_HELPDESK_MCP_URL, DEFAULT_HELPDESK_STATUS_FILTER } from "@/types/workbench";
 import type {
   AvailableMarker,
   ClarificationAnswer,
@@ -57,6 +60,7 @@ import type {
   PrdHistoryMeta,
   PromptField,
   PrototypeCaptureItem,
+  PublicMcpServerConfig,
   PublicWorkbenchConfig,
   RequirementPoolMeta,
   RequirementPoolRecord,
@@ -65,6 +69,7 @@ import type {
 } from "@/types/workbench";
 
 const DEFAULT_TITLE = "";
+type WorkspaceMode = "intake" | "workbench";
 
 const STEPS: {
   step: WorkflowStep;
@@ -76,40 +81,6 @@ const STEPS: {
   { step: 3, shortLabel: "交互原型", icon: Layout },
   { step: 4, shortLabel: "PRD 文档", icon: FileText },
 ];
-
-function createInitialState(): WorkflowState {
-  return {
-    title: DEFAULT_TITLE,
-    historyId: "",
-    poolId: "",
-    currentStep: 1,
-    requirement: "",
-    clarification: null,
-    enableCodeMatch: false,
-    codeDir: "",
-    codeMatchResult: null,
-    enableLocalKnowledge: false,
-    localKnowledgeMatchResult: null,
-    supplementedRequirement: "",
-    flowchartMermaid: "",
-    flowchartImageDataUrl: "",
-    flowchartHtmlUrl: "",
-    flowchartRequirement: "",
-    flowchartFeedback: "",
-    flowchartHistory: [],
-    flowchartConfirmed: false,
-    selectedScreenshots: [],
-    prototypeHtml: "",
-    prototypePreviewUrl: "",
-    prototypeCaptures: [],
-    prototypeDescription: "",
-    prototypeEditPrompt: "",
-    prototypeConfirmed: false,
-    prdMarkdown: "",
-    prdReviewRounds: [],
-    prdGateRounds: [],
-  };
-}
 
 function formatClarificationForPrompt(rounds: ClarificationAnswer[][]): string {
   return rounds
@@ -125,9 +96,39 @@ function formatClarificationForPrompt(rounds: ClarificationAnswer[][]): string {
 }
 
 export function WorkbenchApp() {
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null>(null);
+  const [intakeCount, setIntakeCount] = useState<number | null>(null);
+  const [loadConflict, setLoadConflict] = useState<RequirementPoolMeta | null>(null);
+  const inIntake = workspaceMode === "intake";
+
+  useEffect(() => {
+    const readMode = () => setWorkspaceMode(
+      new URLSearchParams(window.location.search).get("mode") === "intake" ? "intake" : "workbench"
+    );
+    readMode();
+    window.addEventListener("popstate", readMode);
+    return () => window.removeEventListener("popstate", readMode);
+  }, []);
+
+  function switchWorkspace(next: WorkspaceMode) {
+    const url = new URL(window.location.href);
+    if (next === "intake") url.searchParams.set("mode", "intake");
+    else url.searchParams.delete("mode");
+    window.history.replaceState(window.history.state, "", url);
+    setWorkspaceMode(next);
+  }
+
   const [state, setState] = useState<WorkflowState>(createInitialState);
   const [unlockedSteps, setUnlockedSteps] = useState<WorkflowStep[]>([1]);
   const [config, setConfig] = useState<PublicWorkbenchConfig>({
+    helpdeskConfigured: false,
+    helpdeskApiKeyMasked: "",
+    helpdeskPmName: "",
+    helpdeskPmId: "",
+    helpdeskStatusFilter: DEFAULT_HELPDESK_STATUS_FILTER,
+    helpdeskModuleFilter: "",
+    helpdeskMcpUrl: DEFAULT_HELPDESK_MCP_URL,
+    mcpServers: [],
     knowledgeConnected: false,
     knowledgeSpaceId: "",
     knowledgeApiKeyMasked: "",
@@ -191,14 +192,15 @@ export function WorkbenchApp() {
       clarification.rounds.length > 0 &&
       clarification.requirement !== state.requirement
   );
+  const validMcpIdSet = new Set(config.mcpServers.map((s) => s.id));
+  const enabledMcpIds = (state.enabledMcpIds ?? []).filter((id) => validMcpIdSet.has(id));
+  const enabledMcpKey = `mcp:${[...enabledMcpIds].sort().join(",")}`;
   const codeMatch =
-    state.enableCodeMatch &&
-    config.knowledgeConnected &&
+    enabledMcpIds.length > 0 &&
     state.codeMatchResult?.requirement === state.requirement &&
-    state.codeMatchResult?.codeDir === "knowledge-mcp"
+    state.codeMatchResult?.codeDir === enabledMcpKey
       ? state.codeMatchResult
       : null;
-  const needsCodeConnection = state.enableCodeMatch && !config.knowledgeConnected;
   const enableLocalKnowledge = Boolean(state.enableLocalKnowledge);
   const localKnowledgeMatch =
     enableLocalKnowledge &&
@@ -313,11 +315,12 @@ export function WorkbenchApp() {
   async function refreshPoolList() {
     setLoadingPool(true);
     try {
-      const res = await fetch("/api/pool");
+      const res = await fetch("/api/pool", { cache: "no-store" });
       if (!res.ok) return;
       const json = (await res.json()) as { items?: RequirementPoolMeta[] };
       if (Array.isArray(json.items)) {
         setPoolItems(json.items);
+        return json.items;
       }
     } catch {
       // Ignore transient pool load errors
@@ -339,7 +342,12 @@ export function WorkbenchApp() {
         if (cancelled) return;
         if (cfgRes.ok) {
           const cfg = (await cfgRes.json()) as PublicWorkbenchConfig;
-          if (!cancelled) setConfig(cfg);
+          if (!cancelled) {
+            setConfig({
+              ...cfg,
+              mcpServers: Array.isArray(cfg.mcpServers) ? cfg.mcpServers : [],
+            });
+          }
         }
         if (historyRes.ok) {
           const historyJson = (await historyRes.json()) as { items?: PrdHistoryMeta[] };
@@ -389,16 +397,17 @@ export function WorkbenchApp() {
   }, [expandedModule, previewImage, confirmResetOpen, historyOpen, poolOpen, settingsOpen]);
 
   useEffect(() => {
-    if (!previewImage && !confirmResetOpen) return;
+    if (!previewImage && !confirmResetOpen && !loadConflict) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !busy) {
+        setLoadConflict(null);
         setPreviewImage(null);
         setConfirmResetOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage, confirmResetOpen]);
+  }, [previewImage, confirmResetOpen, loadConflict, busy]);
 
   useEffect(() => {
     return () => {
@@ -444,7 +453,7 @@ export function WorkbenchApp() {
     if (state.requirement.trim()) items.push("需求描述");
     if (rounds.some((r) => r.some((item) => item.answer.trim()))) items.push("需求澄清问答");
     if (state.supplementedRequirement.trim()) items.push("流程补充规则");
-    if (codeMatch?.matches.length) items.push(`匹配代码 ×${codeMatch.matches.length}`);
+    if (codeMatch?.matches.length) items.push(`MCP 检索 ×${codeMatch.matches.length}`);
     if (localKnowledgeMatch?.matches.length)
       items.push(`本地知识库 ×${localKnowledgeMatch.matches.length}`);
     if (state.flowchartMermaid.trim()) items.push("业务流程图 ×1");
@@ -618,10 +627,20 @@ export function WorkbenchApp() {
     );
   }
 
-  function handleToggleCodeMatch(enableCodeMatch: boolean) {
-    setState((prev) =>
-      prev.enableCodeMatch === enableCodeMatch ? prev : { ...prev, enableCodeMatch }
-    );
+  function handleToggleMcp(id: string, enabled: boolean) {
+    setState((prev) => {
+      const currentIds = prev.enabledMcpIds ?? [];
+      const nextIds = enabled
+        ? currentIds.includes(id)
+          ? currentIds
+          : [...currentIds, id]
+        : currentIds.filter((item) => item !== id);
+      return {
+        ...prev,
+        enabledMcpIds: nextIds,
+        enableCodeMatch: nextIds.length > 0,
+      };
+    });
   }
 
   function handleToggleLocalKnowledge(nextEnabled: boolean) {
@@ -632,10 +651,7 @@ export function WorkbenchApp() {
     );
   }
 
-  async function handleSaveLocalDirs(patch: {
-    localKnowledgeDir?: string;
-    prdArchiveDir?: string;
-  }) {
+  async function handleSaveConfig(patch: SettingsPatch) {
     const res = await fetch("/api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -643,58 +659,90 @@ export function WorkbenchApp() {
     });
     const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
     if (!res.ok) {
-      throw new Error(json.error || "保存目录配置失败");
+      throw new Error(json.error || "保存配置失败");
     }
-    setConfig((prev) => ({
-      ...prev,
-      localKnowledgeDir: json.localKnowledgeDir || "",
-      prdArchiveDir: json.prdArchiveDir || "",
-    }));
+    setConfig(json);
     if (patch.localKnowledgeDir !== undefined) {
       setState((prev) => ({ ...prev, localKnowledgeMatchResult: null }));
     }
   }
 
-  async function handleConnectKnowledge(spaceId: string, apiKey: string) {
-    const res = await fetch("/api/knowledge/connect", {
+  async function handleSaveMcpServer(payload: {
+    id?: string;
+    name: string;
+    rawConfig: string;
+  }): Promise<PublicMcpServerConfig> {
+    const res = await fetch("/api/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spaceId, apiKey }),
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json()) as PublicWorkbenchConfig & {
+      verifiedServer?: PublicMcpServerConfig;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(json.error || "MCP 连接校验失败");
+    }
+    setConfig((prev) => ({
+      ...prev,
+      mcpServers: json.mcpServers ?? [],
+      knowledgeConnected: (json.mcpServers ?? []).length > 0,
+    }));
+    setState((prev) => ({ ...prev, codeMatchResult: null }));
+    const saved = json.verifiedServer ?? json.mcpServers?.[json.mcpServers.length - 1];
+    if (saved) {
+      showInfo(
+        `MCP「${saved.name}」已对接${saved.toolCount ? `（${saved.toolCount} 个可用工具）` : ""}`
+      );
+    }
+    return saved!;
+  }
+
+  async function handleVerifyMcpServer(id: string): Promise<PublicMcpServerConfig> {
+    const res = await fetch("/api/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, action: "verify" }),
+    });
+    const json = (await res.json()) as PublicWorkbenchConfig & {
+      verifiedServer?: PublicMcpServerConfig;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(json.error || "MCP 校验失败");
+    }
+    setConfig((prev) => ({
+      ...prev,
+      mcpServers: json.mcpServers ?? [],
+      knowledgeConnected: (json.mcpServers ?? []).length > 0,
+    }));
+    return json.verifiedServer!;
+  }
+
+  async function handleDeleteMcpServer(id: string): Promise<void> {
+    const res = await fetch(`/api/mcp?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
     });
     const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
     if (!res.ok) {
-      throw new Error(json.error || "代码助手对接失败");
+      throw new Error(json.error || "删除 MCP 失败");
     }
     setConfig((prev) => ({
       ...prev,
-      knowledgeConnected: Boolean(json.knowledgeConnected),
-      knowledgeSpaceId: json.knowledgeSpaceId || "",
-      knowledgeApiKeyMasked: json.knowledgeApiKeyMasked || "",
-      knowledgeRepoCount: json.knowledgeRepoCount || 0,
+      mcpServers: json.mcpServers ?? [],
+      knowledgeConnected: (json.mcpServers ?? []).length > 0,
     }));
-    setState((prev) => ({ ...prev, codeMatchResult: null }));
-    showInfo(
-      json.knowledgeRepoCount
-        ? `代码助手已完成对接（已接入 ${json.knowledgeRepoCount} 个代码仓库）`
-        : "代码助手已完成对接"
-    );
-  }
-
-  async function handleDisconnectKnowledge() {
-    const res = await fetch("/api/knowledge/connect", { method: "DELETE" });
-    const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
-    if (!res.ok) {
-      throw new Error(json.error || "断开连接失败");
-    }
-    setConfig((prev) => ({
-      ...prev,
-      knowledgeConnected: false,
-      knowledgeSpaceId: "",
-      knowledgeApiKeyMasked: "",
-      knowledgeRepoCount: 0,
-    }));
-    setState((prev) => ({ ...prev, codeMatchResult: null }));
-    showInfo("已断开代码助手连接");
+    setState((prev) => {
+      const nextIds = (prev.enabledMcpIds ?? []).filter((item) => item !== id);
+      return {
+        ...prev,
+        enabledMcpIds: nextIds,
+        enableCodeMatch: nextIds.length > 0,
+        codeMatchResult: null,
+      };
+    });
+    showInfo("已删除该 MCP 配置");
   }
 
   function formatCodeContext(matches: CodeMatchItem[]) {
@@ -702,24 +750,23 @@ export function WorkbenchApp() {
   }
 
   async function getCodeMatches(refresh = false): Promise<CodeMatchItem[]> {
-    if (!state.enableCodeMatch) return [];
-    if (!config.knowledgeConnected) {
-      throw new Error("请先填写 API-Key 并完成代码助手对接");
-    }
+    if (enabledMcpIds.length === 0) return [];
     if (codeMatch && !refresh) return codeMatch.matches;
 
     const { requirement } = state;
+    const mcpIds = [...enabledMcpIds];
+    const cacheKey = `mcp:${[...mcpIds].sort().join(",")}`;
     const res = await fetch("/api/workflow/analyze-code", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requirement }),
+      body: JSON.stringify({ requirement, mcpIds }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error);
     const matches = json.matches as CodeMatchItem[];
     setState((prev) =>
-      prev.enableCodeMatch && prev.requirement === requirement
-        ? { ...prev, codeMatchResult: { requirement, codeDir: "knowledge-mcp", matches } }
+      prev.requirement === requirement
+        ? { ...prev, codeMatchResult: { requirement, codeDir: cacheKey, matches } }
         : prev
     );
     return matches;
@@ -1769,9 +1816,10 @@ export function WorkbenchApp() {
     }
   }
 
-  async function handleLoadFromPool(
+  async function handleLoadPoolItem(
     target: RequirementPoolMeta,
-    mode: "direct" | "suspend-first" | "overwrite"
+    mode: "direct" | "suspend-first" | "overwrite",
+    fromIntake = false
   ) {
     setBusy("pool-load");
     setNotice(null);
@@ -1804,10 +1852,11 @@ export function WorkbenchApp() {
         });
         const finalState: WorkflowState = {
           ...restored,
+          currentStep: fromIntake ? 1 : restored.currentStep,
           title: restored.title.trim() ? restored.title : record.title,
           poolId: record.id,
         };
-        const unlocked = new Set<WorkflowStep>([1, finalState.currentStep]);
+        const unlocked = new Set<WorkflowStep>([1, restored.currentStep]);
         for (const s of record.unlockedSteps) unlocked.add(s);
         if (finalState.flowchartMermaid.trim()) unlocked.add(2);
         if (finalState.prototypeHtml.trim() || finalState.selectedScreenshots.length > 0) {
@@ -1839,6 +1888,7 @@ export function WorkbenchApp() {
         const freshState: WorkflowState = {
           ...createInitialState(),
           title: record.title,
+          requirement: record.content || "",
           poolId: record.id,
         };
         nextScreenshotNumber.current = 1;
@@ -1850,15 +1900,53 @@ export function WorkbenchApp() {
       }
 
       setPoolOpen(false);
-      showInfo(
-        suspendedTitle
-          ? `已先挂起「${suspendedTitle}」，并读取「${record.title}」`
-          : `已读取需求「${record.title}」`
-      );
+      setLoadConflict(null);
+      switchWorkspace("workbench");
+      const prefix = suspendedTitle ? `已先挂起「${suspendedTitle}」，` : "";
+      showInfo(prefix + (fromIntake
+        ? `已载入「${record.title}」到步骤一 · 需求澄清`
+        : `已读取需求「${record.title}」`));
     } catch (err) {
       throw err;
     } finally {
       setBusy("");
+    }
+  }
+
+  // A transfer may finish after the user has edited or switched the current draft.
+  const latestWorkspace = useRef({ busy, hasUnsuspendedWork, poolId: state.poolId, handleLoadPoolItem });
+  latestWorkspace.current = { busy, hasUnsuspendedWork, poolId: state.poolId, handleLoadPoolItem };
+
+  async function openIntakeRecord(poolId: string) {
+    const items = await refreshPoolList();
+    let target = items?.find(item => item.id === poolId);
+    if (!target) {
+      const res = await fetch(`/api/pool/${encodeURIComponent(poolId)}`, { cache: "no-store" });
+      const data = await res.json() as { record?: RequirementPoolRecord; error?: string };
+      if (!res.ok || !data.record) throw new Error(data.error || "找不到关联的工作台需求");
+      target = data.record;
+    }
+    const latest = latestWorkspace.current;
+    if (latest.busy) throw new Error("工作台正在处理当前需求，请在完成后打开");
+    if (latest.hasUnsuspendedWork && latest.poolId !== poolId) {
+      setLoadConflict(target);
+    } else {
+      await latest.handleLoadPoolItem(target, "direct", true);
+    }
+  }
+
+  function cancelConfirmation() {
+    setLoadConflict(null);
+    setConfirmResetOpen(false);
+  }
+
+  async function confirmIntakeLoad(mode: "suspend-first" | "overwrite") {
+    if (!loadConflict || busy) return;
+    try {
+      await handleLoadPoolItem(loadConflict, mode, true);
+    } catch (err) {
+      setLoadConflict(null);
+      showError(err);
     }
   }
 
@@ -1949,18 +2037,29 @@ export function WorkbenchApp() {
       </div>
 
       {/* Top 2px subtle progress bar */}
-      <div className="fixed top-0 right-0 left-0 z-50 h-0.5 bg-black/[0.06]">
+      <div hidden={inIntake} className="fixed top-0 right-0 left-0 z-50 h-0.5 bg-black/[0.06]">
         <div
           className="h-full bg-gradient-to-r from-[#71717a] via-[#27272a] to-[#09090b] shadow-[0_0_10px_rgba(15,23,42,0.2)] transition-all duration-500"
           style={{ width: `${progressPct}%` }}
         />
       </div>
 
-      {/* Main Content with generous top whitespace and split top navigation */}
-      <main className="relative z-10 mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col px-4 pt-14 pb-20 sm:px-6 sm:pt-20 lg:pt-24">
-        {/* Top Split Row: Left = 4-Step Flow Card, Right = Two Independent Utility Cards */}
-        <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-stretch">
-          <div className="min-w-0 flex-1">
+      {/* Main Content with unified width and stable top navigation across modes */}
+      <main className={`relative z-10 mx-auto flex w-full min-w-0 max-w-[1680px] flex-1 flex-col px-4 pt-6 sm:px-6 ${inIntake ? "pb-4" : "pb-20"}`}>
+        <div className="mb-5 grid grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+          <nav aria-label="工作模式" className="order-1 inline-flex w-fit items-center gap-1 rounded-full border border-white/80 bg-white/45 p-1 shadow-sm backdrop-blur-xl">
+            {(["intake", "workbench"] as const).map(mode => (
+              <button type="button" key={mode} aria-pressed={mode === (workspaceMode ?? "workbench")}
+                disabled={busy === "pool-load"}
+                className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold text-zinc-600 transition hover:bg-white/60 aria-pressed:bg-white aria-pressed:text-zinc-950 aria-pressed:shadow-sm"
+                onClick={() => switchWorkspace(mode)}>
+                {mode === "intake" ? <>接单台<span aria-label={`处理中 ${intakeCount ?? "加载中"}`}
+                  className="rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-white">{intakeCount ?? "…"}</span></>
+                  : <>工作台{hasUnsavedWork && <span aria-label="有进行中的草稿" className="size-1.5 rounded-full bg-amber-500" />}</>}
+              </button>
+            ))}
+          </nav>
+          {!inIntake && <div className="order-3 min-w-0">
             <LiquidStepper
               steps={STEPS.map((s) => ({
                 ...s,
@@ -1975,14 +2074,11 @@ export function WorkbenchApp() {
                 }
               }}
             />
-          </div>
-
-          {/* Right Split Cards: [新建 & 挂起 & 完结] + [历史记录 & 需求池 & 设置 & 主页] */}
-          <div className="flex shrink-0 items-stretch gap-3">
+          </div>}
             {/* Card 1: New, Suspend & Complete */}
-            <div
+            {!inIntake && <div
               aria-label="当前需求操作"
-              className="flex flex-1 items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl lg:flex-none"
+              className="order-4 flex items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl lg:flex-none"
               style={{
                 boxShadow:
                   "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
@@ -2035,21 +2131,22 @@ export function WorkbenchApp() {
                 )}
                 <span>完结</span>
               </button>
-            </div>
+            </div>}
 
-            {/* Card 2: History & Requirement Pool */}
+            {/* Card 2: History & Requirement Pool (Workbench shows all 4; Intake shows Home only) */}
             <div
-              aria-label="记录与需求池"
-              className="flex shrink-0 items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl"
+              aria-label={inIntake ? "返回主页" : "记录与需求池"}
+              className="order-2 flex w-fit items-center gap-1.5 rounded-[14px] sm:justify-self-end border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl"
               style={{
                 boxShadow:
                   "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
               }}
             >
+              {!inIntake && (
+                <>
               <button
                 type="button"
                 onClick={handleOpenHistory}
-                disabled={!configLoaded || agentLocked}
                 aria-label={
                   unreadHistoryCount > 0
                     ? `历史需求文档（${unreadHistoryCount} 条新记录）`
@@ -2068,7 +2165,6 @@ export function WorkbenchApp() {
               <button
                 type="button"
                 onClick={() => setPoolOpen(true)}
-                disabled={!configLoaded || agentLocked}
                 aria-label={
                   poolItems.length > 0 ? `需求池（${poolItems.length} 条）` : "需求池"
                 }
@@ -2082,9 +2178,11 @@ export function WorkbenchApp() {
                   </span>
                 )}
               </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => openSettings("agents")}
+                onClick={() => openSettings(inIntake ? "helpdesk" : "agents")}
                 aria-label="设置"
                 title="设置"
                 className="relative flex h-10 w-10 items-center justify-center rounded-[9px] border border-white/90 bg-white/75 text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white"
@@ -2100,7 +2198,6 @@ export function WorkbenchApp() {
                 <Home className="h-4 w-4 text-[#52525b]" />
               </Link>
             </div>
-          </div>
         </div>
 
         {notice && (
@@ -2125,6 +2222,12 @@ export function WorkbenchApp() {
           </div>
         )}
 
+        {workspaceMode !== null && <div hidden={!inIntake}>
+          <IntakeDesk active={inIntake} helpdeskConfigured={config.helpdeskConfigured}
+            onActiveCountChange={setIntakeCount} onOpenSettings={openSettings}
+            onOpenInWorkbench={openIntakeRecord} onPoolMutated={async () => { await refreshPoolList(); }} />
+        </div>}
+        <div className={inIntake ? "hidden" : "flex min-w-0 flex-1 flex-col"}>
             {!configLoaded ? (
               <div className="flex flex-1 items-center justify-center py-24 text-sm text-[#71717a]">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -2175,12 +2278,11 @@ export function WorkbenchApp() {
                   setState((prev) => ({ ...prev, requirement }))
                 }
                 renderPromptActions={renderPromptActions}
-                enableCodeMatch={state.enableCodeMatch}
-                knowledgeConnected={config.knowledgeConnected}
+                mcpServers={config.mcpServers}
+                enabledMcpIds={enabledMcpIds}
                 codeMatch={codeMatch}
-                needsCodeConnection={needsCodeConnection}
-                onToggleCodeMatch={handleToggleCodeMatch}
-                onOpenKnowledgeSettings={() => openSettings("knowledge")}
+                onToggleMcp={handleToggleMcp}
+                onOpenMcpSettings={() => openSettings("mcp")}
                 onAnalyzeCode={() => void handleAnalyzeCode()}
                 enableLocalKnowledge={enableLocalKnowledge}
                 localKnowledgeDir={config.localKnowledgeDir}
@@ -2461,25 +2563,23 @@ export function WorkbenchApp() {
             )}
               </>
             )}
-          </main>
+        </div>
+      </main>
 
       {/* Independent Settings Modal */}
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
-        knowledgeConnected={config.knowledgeConnected}
-        knowledgeSpaceId={config.knowledgeSpaceId}
-        knowledgeApiKeyMasked={config.knowledgeApiKeyMasked}
-        knowledgeRepoCount={config.knowledgeRepoCount}
-        localKnowledgeDir={config.localKnowledgeDir}
-        prdArchiveDir={config.prdArchiveDir}
+        returnLabel={inIntake ? "返回接单台" : "返回工作台"}
+        config={config}
         onClose={() => setSettingsOpen(false)}
         onAgentChange={(selectedAgentId, agentReady) => {
           setConfig((prev) => ({ ...prev, selectedAgentId, agentReady }));
         }}
-        onConnectKnowledge={handleConnectKnowledge}
-        onDisconnectKnowledge={handleDisconnectKnowledge}
-        onSaveLocalDirs={handleSaveLocalDirs}
+        onSaveMcpServer={handleSaveMcpServer}
+        onVerifyMcpServer={handleVerifyMcpServer}
+        onDeleteMcpServer={handleDeleteMcpServer}
+        onSaveConfig={handleSaveConfig}
       />
 
       {/* PRD History Modal */}
@@ -2508,7 +2608,7 @@ export function WorkbenchApp() {
         onRefresh={() => void refreshPoolList()}
         onCreated={handlePoolCreated}
         onDeleted={handlePoolDeleted}
-        onLoadItem={handleLoadFromPool}
+        onLoadItem={handleLoadPoolItem}
       />
 
       {/* Image Preview Modal */}
@@ -2562,11 +2662,11 @@ export function WorkbenchApp() {
       )}
 
       {/* Reset Confirmation Modal */}
-      {confirmResetOpen && (
+      {(confirmResetOpen || loadConflict) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
           onClick={() => {
-            if (!busy) setConfirmResetOpen(false);
+            if (!busy) cancelConfirmation();
           }}
         >
           <div
@@ -2580,12 +2680,14 @@ export function WorkbenchApp() {
               当前需求尚未挂起
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-[#52525b]">
-              工作台正在推进「{currentWorkLabel}」。新建需求前，你可以先将其挂起至需求池，或直接覆盖清空当前进度。
+              工作台正在推进「{currentWorkLabel}」。{loadConflict
+                ? `打开「${loadConflict.title}」将覆盖当前进度。你可以先把当前需求挂起至需求池。`
+                : "新建需求前，你可以先将其挂起至需求池，或直接覆盖清空当前进度。"}
             </p>
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
-                onClick={() => setConfirmResetOpen(false)}
+                onClick={cancelConfirmation}
                 disabled={Boolean(busy)}
                 className="mac-btn-secondary px-3.5 py-2 text-xs"
               >
@@ -2593,15 +2695,15 @@ export function WorkbenchApp() {
               </button>
               <button
                 type="button"
-                onClick={performResetWorkbench}
+                onClick={loadConflict ? () => void confirmIntakeLoad("overwrite") : performResetWorkbench}
                 disabled={Boolean(busy)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-45"
               >
-                直接覆盖新建
+                {loadConflict ? "直接覆盖" : "直接覆盖新建"}
               </button>
               <button
                 type="button"
-                onClick={() => void handleSuspendAndReset()}
+                onClick={() => loadConflict ? void confirmIntakeLoad("suspend-first") : void handleSuspendAndReset()}
                 disabled={Boolean(busy)}
                 className="mac-btn-primary px-3.5 py-2 text-xs"
               >
@@ -2610,7 +2712,7 @@ export function WorkbenchApp() {
                 ) : (
                   <PauseCircle className="h-3.5 w-3.5" />
                 )}
-                先挂起并新建
+                {loadConflict ? "先挂起当前需求并打开" : "先挂起并新建"}
               </button>
             </div>
           </div>

@@ -5,6 +5,7 @@ import { getWorkbenchDataDir } from "@/lib/data-dir";
 import type {
   RequirementPoolMeta,
   RequirementPoolRecord,
+  RequirementPoolSource,
   RequirementPoolStatus,
   WorkflowState,
   WorkflowStep,
@@ -55,6 +56,16 @@ function normalizeUnlockedSteps(value: unknown, currentStep?: WorkflowStep): Wor
   return Array.from(set).sort((a, b) => a - b);
 }
 
+function buildContentPreview(content: string): string {
+  const normalized = content.replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  return normalized.length > 120 ? `${normalized.slice(0, 120)}…` : normalized;
+}
+
+function normalizeSource(value: unknown): RequirementPoolSource | undefined {
+  return value === "mcp" || value === "manual" ? value : undefined;
+}
+
 function normalizeMeta(value: unknown): RequirementPoolMeta | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -76,6 +87,13 @@ function normalizeMeta(value: unknown): RequirementPoolMeta | null {
   };
   if (isWorkflowStep(raw.currentStep)) {
     meta.currentStep = raw.currentStep;
+  }
+  if (typeof raw.contentPreview === "string" && raw.contentPreview.trim()) {
+    meta.contentPreview = raw.contentPreview.trim().slice(0, 140);
+  }
+  const source = normalizeSource(raw.source);
+  if (source) {
+    meta.source = source;
   }
   return meta;
 }
@@ -110,8 +128,10 @@ export async function getRequirementPoolRecord(
       obj.snapshot && typeof obj.snapshot === "object" && !Array.isArray(obj.snapshot)
         ? (obj.snapshot as WorkflowState)
         : null;
+    const content = typeof obj.content === "string" ? obj.content : undefined;
     return {
       ...meta,
+      ...(content ? { content } : {}),
       snapshot,
       unlockedSteps: normalizeUnlockedSteps(obj.unlockedSteps, meta.currentStep),
     };
@@ -120,13 +140,30 @@ export async function getRequirementPoolRecord(
   }
 }
 
-export async function upsertRequirementPoolRecord(input: {
+// Record and index changes must commit together with respect to other local writers.
+const poolRuntime = globalThis as typeof globalThis & { requirementPoolWrites?: Promise<void> };
+function serializePoolWrite<T>(write: () => Promise<T>) {
+  const result = (poolRuntime.requirementPoolWrites ?? Promise.resolve()).then(write);
+  poolRuntime.requirementPoolWrites = result.then(() => {}, () => {});
+  return result;
+}
+
+type PoolUpsert = {
+  intakeCreateId?: string;
   id?: string;
   title: string;
+  content?: string;
+  source?: RequirementPoolSource;
   status: RequirementPoolStatus;
   snapshot?: WorkflowState | null;
   unlockedSteps?: WorkflowStep[];
-}): Promise<{ meta: RequirementPoolMeta; isNew: boolean }> {
+};
+
+export function upsertRequirementPoolRecord(input: PoolUpsert) {
+  return serializePoolWrite(() => writePoolRecord(input));
+}
+
+async function writePoolRecord(input: PoolUpsert): Promise<{ meta: RequirementPoolMeta; isNew: boolean }> {
   await ensurePoolDir();
   const now = new Date().toISOString();
   const index = await listRequirementPool();
@@ -135,13 +172,18 @@ export async function upsertRequirementPoolRecord(input: {
   const existing = requestedId
     ? index.find((item) => item.id === requestedId)
     : undefined;
-  const id = existing
-    ? existing.id
-    : `pool_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const createId = isValidPoolId(input.intakeCreateId) ? input.intakeCreateId : undefined;
+  const id = existing?.id ?? createId ?? `pool_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const isNew = !existing;
 
   const cleanTitle = input.title.trim().slice(0, 120) || "未命名需求";
-  const snapshot = input.status === "suspended" && input.snapshot ? input.snapshot : null;
+  const cleanContent =
+    typeof input.content === "string" ? input.content.trim().slice(0, 20_000) : "";
+  const contentPreview = cleanContent
+    ? buildContentPreview(cleanContent)
+    : existing?.contentPreview || "";
+  const source = input.source ?? existing?.source;
+  const snapshot = input.snapshot ?? null;
   const currentStep =
     snapshot && isWorkflowStep(snapshot.currentStep) ? snapshot.currentStep : undefined;
   const unlockedSteps = normalizeUnlockedSteps(input.unlockedSteps, currentStep);
@@ -151,6 +193,9 @@ export async function upsertRequirementPoolRecord(input: {
     title: cleanTitle,
     status: input.status,
     ...(currentStep ? { currentStep } : {}),
+    ...(cleanContent ? { content: cleanContent } : {}),
+    ...(contentPreview ? { contentPreview } : {}),
+    ...(source ? { source } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     snapshot: snapshot ? { ...snapshot, poolId: id } : null,
@@ -164,6 +209,8 @@ export async function upsertRequirementPoolRecord(input: {
     title: record.title,
     status: record.status,
     ...(record.currentStep ? { currentStep: record.currentStep } : {}),
+    ...(record.contentPreview ? { contentPreview: record.contentPreview } : {}),
+    ...(record.source ? { source: record.source } : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -176,7 +223,11 @@ export async function upsertRequirementPoolRecord(input: {
   return { meta, isNew };
 }
 
-export async function deleteRequirementPoolRecord(id: string): Promise<boolean> {
+export function deleteRequirementPoolRecord(id: string): Promise<boolean> {
+  return serializePoolWrite(() => deletePoolRecord(id));
+}
+
+async function deletePoolRecord(id: string): Promise<boolean> {
   if (!isValidPoolId(id)) return false;
   await ensurePoolDir();
   const index = await listRequirementPool();

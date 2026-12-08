@@ -4,12 +4,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, RotateCcw } from "lucide-react";
 import {
-  AutoCaptureLensVisual,
-  ClarifyBubblesVisual,
-  CodeKnowledgeVisual,
-  PrdStackVisual,
+  CodeAndKbVisual,
+  InboundMcpVisual,
+  IntakeLaneVisual,
+  IntakeSourcesVisual,
+  PrdGateStackVisual,
   PrototypeTableVisual,
-  WorkbenchControlsVisual,
 } from "@/components/cover/CoverBentoVisuals";
 
 const STAGE_W = 1292;
@@ -22,6 +22,24 @@ const HERO_ORIGIN_X = 593;
 const HERO_ORIGIN_Y = 269;
 
 const clamp = (v: number, min = 0, max = 1) => Math.max(min, Math.min(max, v));
+
+function DeskPill({ kind }: { kind: "intake" | "workbench" | "both" }) {
+  const styles =
+    kind === "intake"
+      ? "bg-[#e8f1ff] text-[#1d4ed8]"
+      : kind === "workbench"
+        ? "bg-[#f1f2f5] text-[#3f3f46]"
+        : "bg-[#ede9fe] text-[#6d28d9]";
+  const label =
+    kind === "intake" ? "接单台" : kind === "workbench" ? "工作台" : "双台联动";
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-normal ${styles}`}
+    >
+      {label}
+    </span>
+  );
+}
 
 interface TileSpec {
   id: string;
@@ -37,7 +55,7 @@ interface TileSpec {
 
 const OUTER_TILES: TileSpec[] = [
   {
-    id: "prd-stack",
+    id: "prd-gate",
     x: 16,
     y: 15,
     w: 306,
@@ -48,21 +66,24 @@ const OUTER_TILES: TileSpec[] = [
     content: (
       <div className="flex h-full w-full flex-col items-center justify-between px-4 py-4 text-center">
         <div className="flex w-full flex-1 items-center justify-center">
-          <PrdStackVisual />
+          <PrdGateStackVisual />
         </div>
         <div className="mt-2.5">
-          <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
-            规范 PRD 成稿
-          </h2>
-          <p className="mt-0.5 text-[11.5px] font-medium text-[#86868b]">
-            中文规范 · Word 导出
+          <div className="flex items-center justify-center gap-1.5">
+            <h2 className="text-[17.5px] font-bold tracking-[-0.02em] text-[#18191d]">
+              PRD 成稿与门禁
+            </h2>
+            <DeskPill kind="workbench" />
+          </div>
+          <p className="mt-0.5 text-[11px] font-medium text-[#86868b]">
+            AI 审查 · 五维门禁 · Word 导出
           </p>
         </div>
       </div>
     ),
   },
   {
-    id: "clarify",
+    id: "intake-sources",
     x: 334,
     y: 15,
     w: 306,
@@ -71,18 +92,21 @@ const OUTER_TILES: TileSpec[] = [
     dy: -145,
     delay: 0.16,
     content: (
-      <div className="flex h-full w-full flex-col items-center justify-between px-4 py-3.5 text-center">
+      <div className="flex h-full w-full flex-col items-center justify-between px-4 py-3 text-center">
         <div className="flex w-full flex-1 items-center justify-center">
-          <ClarifyBubblesVisual />
+          <IntakeSourcesVisual />
         </div>
-        <h2 className="mt-1.5 text-[17px] font-bold tracking-[-0.02em] text-[#18191d]">
-          需求澄清
-        </h2>
+        <div className="mt-1.5 flex items-center justify-center gap-1.5">
+          <h2 className="text-[16.5px] font-bold tracking-[-0.02em] text-[#18191d]">
+            多源需求入池
+          </h2>
+          <DeskPill kind="intake" />
+        </div>
       </div>
     ),
   },
   {
-    id: "knowledge",
+    id: "code-kb",
     x: 652,
     y: 15,
     w: 306,
@@ -93,16 +117,19 @@ const OUTER_TILES: TileSpec[] = [
     content: (
       <div className="flex h-full w-full flex-col items-center justify-between px-4 py-3 text-center">
         <div className="flex w-full flex-1 items-center justify-center">
-          <CodeKnowledgeVisual />
+          <CodeAndKbVisual />
         </div>
-        <h2 className="mt-1.5 text-[17px] font-bold tracking-[-0.02em] text-[#18191d]">
-          代码知识库
-        </h2>
+        <div className="mt-1.5 flex items-center justify-center gap-1.5">
+          <h2 className="text-[16.5px] font-bold tracking-[-0.02em] text-[#18191d]">
+            代码与知识库
+          </h2>
+          <DeskPill kind="both" />
+        </div>
       </div>
     ),
   },
   {
-    id: "capture",
+    id: "inbound-mcp",
     x: 970,
     y: 15,
     w: 306,
@@ -113,16 +140,19 @@ const OUTER_TILES: TileSpec[] = [
     content: (
       <div className="flex h-full w-full flex-col items-center justify-between px-4 py-3 text-center">
         <div className="flex w-full flex-1 items-center justify-center">
-          <AutoCaptureLensVisual />
+          <InboundMcpVisual />
         </div>
-        <h2 className="mt-1.5 text-[17px] font-bold tracking-[-0.02em] text-[#18191d]">
-          自动截图标注
-        </h2>
+        <div className="mt-1.5 flex items-center justify-center gap-1.5">
+          <h2 className="text-[16.5px] font-bold tracking-[-0.02em] text-[#18191d]">
+            对外 MCP 接单
+          </h2>
+          <DeskPill kind="intake" />
+        </div>
       </div>
     ),
   },
   {
-    id: "workbench",
+    id: "intake-desk",
     x: 864,
     y: 181,
     w: 412,
@@ -133,14 +163,17 @@ const OUTER_TILES: TileSpec[] = [
     content: (
       <div className="flex h-full w-full flex-col items-center justify-between px-5 py-4 text-center">
         <div className="flex w-full flex-1 items-center justify-center">
-          <WorkbenchControlsVisual />
+          <IntakeLaneVisual />
         </div>
         <div className="mt-2.5">
-          <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
-            智能工作台
-          </h2>
+          <div className="flex items-center justify-center gap-1.5">
+            <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
+              接单台泳道
+            </h2>
+            <DeskPill kind="intake" />
+          </div>
           <p className="mt-0.5 text-[11.5px] font-medium text-[#86868b]">
-            语音 · 匹配 · 草稿保存
+            工单状态管理 · 代码预检 · 一键流向工作台
           </p>
         </div>
       </div>
@@ -161,18 +194,21 @@ const OUTER_TILES: TileSpec[] = [
           <PrototypeTableVisual />
         </div>
         <div className="mt-2.5">
-          <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
-            交互原型
-          </h2>
-          <p className="mt-0.5 text-[11.5px] font-medium text-[#86868b]">
-            可点击预览 · 参考图精修
+          <div className="flex items-center justify-center gap-1.5">
+            <h2 className="text-[17.5px] font-bold tracking-[-0.02em] text-[#18191d]">
+              交互原型与标注
+            </h2>
+            <DeskPill kind="workbench" />
+          </div>
+          <p className="mt-0.5 text-[11px] font-medium text-[#86868b]">
+            可点击预览 · 参考图精修 · 自动截屏
           </p>
         </div>
       </div>
     ),
   },
   {
-    id: "flowchart",
+    id: "clarify-flow",
     x: 334,
     y: 369,
     w: 518,
@@ -181,21 +217,27 @@ const OUTER_TILES: TileSpec[] = [
     dy: 135,
     delay: 0.18,
     content: (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3.5 px-5 text-center">
-        <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
-          业务流程图
-        </h2>
-        <div className="flex items-center justify-center gap-3">
-          <span className="rounded-xl bg-[#f1f2f5] px-4 py-2 text-[13.5px] font-semibold text-[#18191d]">
-            自然语言描述
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-5 text-center">
+        <div className="flex items-center justify-center gap-2">
+          <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#18191d]">
+            AI 澄清与业务流程图
+          </h2>
+          <DeskPill kind="workbench" />
+        </div>
+        <div className="flex items-center justify-center gap-2.5">
+          <span className="rounded-xl bg-[#f1f2f5] px-3.5 py-2 text-[13px] font-semibold text-[#18191d]">
+            多轮边界澄清
           </span>
           <span className="text-[12px] font-semibold text-[#6e56cf]">
             Mermaid 推演 →
           </span>
-          <span className="rounded-xl bg-[#f1f2f5] px-4 py-2 text-[13.5px] font-semibold text-[#18191d]">
-            高清图入稿
+          <span className="rounded-xl bg-[#f1f2f5] px-3.5 py-2 text-[13px] font-semibold text-[#18191d]">
+            流程图微调与入稿
           </span>
         </div>
+        <p className="text-[11px] text-[#86868b]">
+          支持语音录入 · 历史版本回溯 · 高清 PNG 自动嵌入
+        </p>
       </div>
     ),
   },
@@ -211,14 +253,17 @@ const OUTER_TILES: TileSpec[] = [
     content: (
       <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-5 text-center">
         <div className="text-[34px] font-extrabold leading-tight tracking-[-0.03em] text-[#7059c4]">
-          接着写。
+          接着做。
         </div>
-        <p className="text-[12px] text-[#6e6e73]">
-          一键挂起至需求池，随时恢复进度。
+        <p className="text-[11.5px] text-[#6e6e73]">
+          工单与草稿随时挂起恢复，历史 PRD 自动归档。
         </p>
-        <h2 className="mt-1 text-[16px] font-bold tracking-[-0.02em] text-[#18191d]">
-          持续的需求记忆
-        </h2>
+        <div className="mt-1 flex items-center justify-center gap-1.5">
+          <h2 className="text-[16px] font-bold tracking-[-0.02em] text-[#18191d]">
+            需求池与历史归档
+          </h2>
+          <DeskPill kind="both" />
+        </div>
       </div>
     ),
   },
@@ -235,22 +280,30 @@ const OUTER_TILES: TileSpec[] = [
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-5 text-center">
         <div className="grid w-full grid-cols-4 gap-2">
           {[
-            ["Step 01", "澄清"],
-            ["Step 02", "绘图"],
-            ["Step 03", "原型"],
-            ["Step 04", "成稿"],
-          ].map(([step, label]) => (
+            ["接单台", "多源入池"],
+            ["接单台", "预检澄清"],
+            ["工作台", "图与原型"],
+            ["工作台", "成稿门禁"],
+          ].map(([desk, label]) => (
             <div
-              key={step}
+              key={label}
               className="flex flex-col items-center justify-center rounded-xl bg-[#f2f3f6] px-2 py-2.5"
             >
-              <span className="text-[10px] font-medium text-[#86868b]">{step}</span>
-              <span className="mt-0.5 text-[15px] font-bold text-[#18191d]">{label}</span>
+              <span
+                className={`text-[10px] font-semibold ${
+                  desk === "接单台" ? "text-[#1d4ed8]" : "text-[#6e6e73]"
+                }`}
+              >
+                {desk}
+              </span>
+              <span className="mt-0.5 text-[14px] font-bold text-[#18191d]">
+                {label}
+              </span>
             </div>
           ))}
         </div>
         <h2 className="text-[17px] font-bold tracking-[-0.02em] text-[#18191d]">
-          全链路闭环交付
+          接单台 × 工作台全链路闭环
         </h2>
       </div>
     ),
@@ -303,7 +356,7 @@ export function AppleCoverDemo() {
     rafRef.current = requestAnimationFrame(tick);
   }, [paint]);
 
-  // Fit 1292x726.75 Keynote stage responsively into viewport (matches visionOS-摘要页.html)
+  // Fit 1292x726.75 Keynote stage responsively into viewport
   useEffect(() => {
     const stage = stageRef.current;
     const frame = frameRef.current;
@@ -345,9 +398,7 @@ export function AppleCoverDemo() {
       <main
         ref={stageRef}
         aria-label="PM Work 功能摘要封面"
-        onClick={play}
-        title="点击空白处或按空格键重播动效"
-        className="relative isolate aspect-video overflow-hidden"
+        className="pointer-events-none relative isolate aspect-video overflow-hidden"
         style={{ width: "min(100vw, 177.77778dvh)" }}
       >
         <div
@@ -364,11 +415,9 @@ export function AppleCoverDemo() {
               transformOrigin: `${HERO_ORIGIN_X}px ${HERO_ORIGIN_Y}px`,
             }}
           >
-            {/* Center Hero Iridescent Card (exact visionOS Keynote mesh gradient) */}
-            <Link
-              href="/workbench"
-              onClick={(e) => e.stopPropagation()}
-              className="absolute flex flex-col items-center justify-center overflow-hidden rounded-[24px] text-center text-white shadow-[0_14px_38px_rgba(77,98,200,0.22)] transition-shadow duration-300 hover:shadow-[0_20px_48px_rgba(77,98,200,0.32)]"
+            {/* Center Hero Iridescent Card */}
+            <div
+              className="absolute flex flex-col items-center justify-center overflow-hidden rounded-[24px] text-center text-white shadow-[0_14px_38px_rgba(77,98,200,0.22)]"
               style={{
                 left: 334,
                 top: 181,
@@ -382,15 +431,16 @@ export function AppleCoverDemo() {
                 className="m-0 text-[46px] font-semibold leading-none tracking-[-0.035em] text-white whitespace-nowrap"
                 style={{ textShadow: "0 3px 12px #27335340" }}
               >
-                从想法到 PRD。
+                从接单到 PRD。
               </h1>
-              <p className="mt-3.5 flex items-center gap-6 text-[15px] font-medium tracking-[0.08em] text-white/92">
-                <span>澄清</span>
-                <span>流程</span>
-                <span>原型</span>
-                <span>交付</span>
+              <p className="mt-3.5 flex items-center gap-5 text-[15px] font-medium tracking-[0.06em] text-white/92">
+                <span>接单台</span>
+                <span className="opacity-55">·</span>
+                <span>工作台</span>
+                <span className="opacity-55">·</span>
+                <span>AI 门禁</span>
               </p>
-            </Link>
+            </div>
 
             {/* 9 Surrounding Animated Bento Cards */}
             {OUTER_TILES.map((tile, index) => (
@@ -414,7 +464,7 @@ export function AppleCoverDemo() {
         </div>
       </main>
 
-      {/* Subtle Floating Keynote Controls (fade in cleanly after pullback settles) */}
+      {/* Single Entry + Replay Floating Keynote Controls */}
       <div
         className={`fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 transition-all duration-500 ${
           finished
@@ -423,10 +473,10 @@ export function AppleCoverDemo() {
         }`}
       >
         <Link
-          href="/workbench"
-          className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#1d1d1f]/84 px-5 py-2 text-[13px] font-medium text-white shadow-[0_10px_28px_rgba(0,0,0,0.2)] backdrop-blur-xl transition hover:bg-[#1d1d1f] active:scale-[0.98]"
+          href="/workbench?mode=intake"
+          className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-[#1d1d1f]/88 px-5 py-2 text-[13px] font-medium text-white shadow-[0_10px_28px_rgba(0,0,0,0.2)] backdrop-blur-xl transition hover:bg-[#1d1d1f] active:scale-[0.98]"
         >
-          <span>进入 PM Work</span>
+          <span>点击进入</span>
           <ArrowRight className="h-3.5 w-3.5" />
         </Link>
         <button

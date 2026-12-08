@@ -109,7 +109,26 @@ chmod +x "$APP_BUNDLE/Contents/Resources/node/bin/node"
 
 # Copy standalone Next.js server & dependencies (including hidden .next folder)
 cp -R "$STANDALONE_DIR/." "$APP_BUNDLE/Contents/Resources/app/"
-rm -rf "$APP_BUNDLE/Contents/Resources/app/.workbench-data"
+
+# Strip any local runtime data, user configs (Helpdesk/MCP/tokens), env files, and logs
+rm -rf \
+  "$APP_BUNDLE/Contents/Resources/app/.workbench-data" \
+  "$APP_BUNDLE/Contents/Resources/app/config.json" \
+  "$APP_BUNDLE/Contents/Resources/app/intake-pool.json" \
+  "$APP_BUNDLE/Contents/Resources/app/requirement-pool" \
+  "$APP_BUNDLE/Contents/Resources/app/prd-history" \
+  "$APP_BUNDLE/Contents/Resources/app/templates.json" \
+  "$APP_BUNDLE/Contents/Resources/app/.env" \
+  "$APP_BUNDLE/Contents/Resources/app"/.env.*
+find "$APP_BUNDLE/Contents/Resources/app" \( -name ".DS_Store" -o -name "*.log" \) -delete 2>/dev/null || true
+
+# Safety check: fail build if any personal data or env file remains in the bundle
+for forbidden in ".workbench-data" "config.json" "intake-pool.json" ".env" ".env.local" ".env.production"; do
+  if [ -e "$APP_BUNDLE/Contents/Resources/app/$forbidden" ]; then
+    echo "[错误] 打包产物中检测到未清理的个人数据或环境文件：$forbidden"
+    exit 1
+  fi
+done
 
 # Copy static assets & public files
 mkdir -p "$APP_BUNDLE/Contents/Resources/app/.next"

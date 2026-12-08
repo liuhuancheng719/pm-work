@@ -303,12 +303,22 @@ export function RequirementPoolModal({
                         >
                           {item.status === "suspended" ? "挂起" : "待开始"}
                         </span>
+                        {item.source === "mcp" && (
+                          <span className="inline-flex shrink-0 items-center rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-800">
+                            MCP
+                          </span>
+                        )}
                         {isActive && (
                           <span className="inline-flex shrink-0 items-center rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">
                             当前处理中
                           </span>
                         )}
                       </div>
+                      {item.contentPreview && (
+                        <p className="mt-1 truncate text-xs text-[#52525b]">
+                          {item.contentPreview}
+                        </p>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#71717a]">
                         {item.status === "suspended" && item.currentStep && (
                           <>

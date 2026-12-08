@@ -25,6 +25,41 @@ const GENERIC_TITLES = new Set([
   "未命名需求",
 ]);
 
+export function createInitialState(): WorkflowState {
+  return {
+    title: "",
+    historyId: "",
+    poolId: "",
+    currentStep: 1,
+    requirement: "",
+    clarification: null,
+    enabledMcpIds: [],
+    enableCodeMatch: false,
+    codeDir: "",
+    codeMatchResult: null,
+    enableLocalKnowledge: false,
+    localKnowledgeMatchResult: null,
+    supplementedRequirement: "",
+    flowchartMermaid: "",
+    flowchartImageDataUrl: "",
+    flowchartHtmlUrl: "",
+    flowchartRequirement: "",
+    flowchartFeedback: "",
+    flowchartHistory: [],
+    flowchartConfirmed: false,
+    selectedScreenshots: [],
+    prototypeHtml: "",
+    prototypePreviewUrl: "",
+    prototypeCaptures: [],
+    prototypeDescription: "",
+    prototypeEditPrompt: "",
+    prototypeConfirmed: false,
+    prdMarkdown: "",
+    prdReviewRounds: [],
+    prdGateRounds: [],
+  };
+}
+
 export function resolveRequirementTitle(
   title: string,
   requirement: string,
