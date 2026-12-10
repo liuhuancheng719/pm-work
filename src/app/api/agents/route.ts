@@ -6,6 +6,7 @@ import {
   isAgentInstalled,
   isValidAgentId,
   isValidReasoningEffort,
+  launchAgentTerminal,
   normalizeAgentPreference,
 } from "@/lib/agents";
 import { generateWithAgent } from "@/lib/codex";
@@ -37,7 +38,7 @@ export const GET = withApiLogging("agents", async (req: Request) => {
 export const POST = withApiLogging("agents", async (req: Request) => {
   try {
     const body = (await req.json()) as {
-      action?: "select" | "configure" | "test";
+      action?: "select" | "configure" | "test" | "login";
       agentId?: string;
       model?: string;
       effort?: string;
@@ -123,6 +124,15 @@ export const POST = withApiLogging("agents", async (req: Request) => {
         reply: reply.slice(0, 80) || "OK",
         durationMs: Date.now() - startedAt,
       });
+    }
+
+    if (body?.action === "login") {
+      const rawId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+      if (!isValidAgentId(rawId)) {
+        return NextResponse.json({ error: "不支持的 AI 代理类型" }, { status: 400 });
+      }
+      const launched = await launchAgentTerminal(rawId);
+      return NextResponse.json(launched);
     }
 
     return NextResponse.json({ error: "无效的操作类型" }, { status: 400 });

@@ -1,3 +1,4 @@
+import { LEGACY_LOCAL_KNOWLEDGE_BASE_ID } from "@/types/workbench";
 import type {
   ClarificationAnswer,
   CodeMatchItem,
@@ -37,6 +38,7 @@ export function createInitialState(): WorkflowState {
     enableCodeMatch: false,
     codeDir: "",
     codeMatchResult: null,
+    enabledKnowledgeBaseIds: [],
     enableLocalKnowledge: false,
     localKnowledgeMatchResult: null,
     supplementedRequirement: "",
@@ -436,6 +438,10 @@ export function hydrateWorkflowState(
     return fallback;
   }
   const rawTitle = asString(parsed.title, fallback.title);
+  const legacyKnowledgeBaseIds =
+    parsed.enableLocalKnowledge === true
+      ? [LEGACY_LOCAL_KNOWLEDGE_BASE_ID]
+      : fallback.enabledKnowledgeBaseIds ?? [];
   return {
     title: rawTitle === DEFAULT_WORKFLOW_TITLE ? "" : rawTitle,
     historyId: asString(parsed.historyId, fallback.historyId),
@@ -447,6 +453,9 @@ export function hydrateWorkflowState(
     enableCodeMatch: asBoolean(parsed.enableCodeMatch, fallback.enableCodeMatch),
     codeDir: asString(parsed.codeDir, fallback.codeDir),
     codeMatchResult: parseCodeMatchResult(parsed.codeMatchResult, fallback.codeMatchResult),
+    enabledKnowledgeBaseIds: Array.isArray(parsed.enabledKnowledgeBaseIds)
+      ? parsed.enabledKnowledgeBaseIds.filter((id): id is string => typeof id === "string")
+      : legacyKnowledgeBaseIds,
     enableLocalKnowledge: asBoolean(parsed.enableLocalKnowledge, fallback.enableLocalKnowledge ?? false),
     localKnowledgeMatchResult: parseLocalKnowledgeMatchResult(
       parsed.localKnowledgeMatchResult,

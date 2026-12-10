@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  GitBranch,
   Headset,
   Loader2,
   Lock,
@@ -39,6 +40,8 @@ import type {
   AgentCliStatus,
   AgentGuidePlatform,
   AgentReasoningEffort,
+  KnowledgeBaseItem,
+  KnowledgeBaseType,
   PublicMcpServerConfig,
   PublicWorkbenchConfig,
   WorkbenchConfig,
@@ -78,6 +81,7 @@ export interface SettingsModalProps {
   }) => Promise<PublicMcpServerConfig>;
   onVerifyMcpServer: (id: string) => Promise<PublicMcpServerConfig>;
   onDeleteMcpServer: (id: string) => Promise<void>;
+  onKnowledgeBasesChange?: (knowledgeBases: KnowledgeBaseItem[]) => void;
   onSaveConfig: (patch: SettingsPatch) => Promise<void>;
 }
 
@@ -267,9 +271,10 @@ export function SettingsModal({
   onSaveMcpServer,
   onVerifyMcpServer,
   onDeleteMcpServer,
+  onKnowledgeBasesChange,
   onSaveConfig,
 }: SettingsModalProps) {
-  const { mcpServers, localKnowledgeDir, prdArchiveDir } = config;
+  const { mcpServers, knowledgeBases = [], localKnowledgeDir, prdArchiveDir } = config;
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [agents, setAgents] = useState<AgentCliStatus[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<AgentCliId | "">("");
@@ -281,12 +286,11 @@ export function SettingsModal({
   const [expandedConfigId, setExpandedConfigId] = useState<AgentCliId | null>(null);
   const [customModelMode, setCustomModelMode] = useState<Record<string, boolean>>({});
   const [customModelDrafts, setCustomModelDrafts] = useState<Record<string, string>>({});
-  const [expandedInstallId, setExpandedInstallId] = useState<AgentCliId | null>(null);
+  const [launchingTerminalId, setLaunchingTerminalId] = useState<AgentCliId | null>(null);
+  const [terminalNotice, setTerminalNotice] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
-  const [guidePlatform, setGuidePlatform] = useState<AgentGuidePlatform>("mac");
-  const guidePlatformTouchedRef = useRef(false);
 
   // Multi-MCP states
   const [showMcpForm, setShowMcpForm] = useState(false);
@@ -308,6 +312,15 @@ export function SettingsModal({
   >(null);
   const [localKbError, setLocalKbError] = useState("");
   const [localKbSuccess, setLocalKbSuccess] = useState("");
+  const [showKbForm, setShowKbForm] = useState(false);
+  const [editingKbId, setEditingKbId] = useState<string | null>(null);
+  const [kbType, setKbType] = useState<KnowledgeBaseType>("local");
+  const [kbName, setKbName] = useState("");
+  const [kbLocation, setKbLocation] = useState("");
+  const [kbBranch, setKbBranch] = useState("");
+  const [savingKb, setSavingKb] = useState(false);
+  const [syncingKbId, setSyncingKbId] = useState<string | null>(null);
+  const [deletingKbId, setDeletingKbId] = useState<string | null>(null);
   const hasAppUpdate = useAppUpdateBadge();
 
   const onAgentChangeRef = useRef(onAgentChange);
@@ -322,9 +335,6 @@ export function SettingsModal({
       const data = (await res.json()) as AgentsApiResponse;
       if (!res.ok) throw new Error(data.error || "检测代理 CLI 失败");
       const ready = Boolean(data.agentReady);
-      if ((data.platform === "mac" || data.platform === "win") && !guidePlatformTouchedRef.current) {
-        setGuidePlatform(data.platform);
-      }
       setAgents(data.agents || []);
       setSelectedAgentId(data.selectedAgentId || "");
       setAgentReady(ready);
@@ -338,9 +348,9 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) {
-      setExpandedInstallId(null);
       setExpandedConfigId(null);
       setSavedConfigId(null);
+      setTerminalNotice("");
       setError("");
       setShowMcpForm(false);
       setEditingMcpId(null);
@@ -452,6 +462,29 @@ export function SettingsModal({
     }
   }
 
+  async function handleOneClickLogin(agentId: AgentCliId, agentName: string) {
+    if (launchingTerminalId) return;
+    setLaunchingTerminalId(agentId);
+    setError("");
+    setTerminalNotice("");
+    try {
+      const res = await fetch("/api/agents", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "login", agentId }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "无法打开系统终端");
+      }
+      setTerminalNotice(`已在系统终端为您启动 ${agentName} 授权登录，请在终端完成授权后点击「测试」。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "打开系统终端失败");
+    } finally {
+      setLaunchingTerminalId(null);
+    }
+  }
+
   function openAddMcpForm() {
     setEditingMcpId(null);
     setMcpNameInput("");
@@ -549,6 +582,128 @@ export function SettingsModal({
       setLocalKbError(err instanceof Error ? err.message : "保存目录失败");
     } finally {
       setSavingDirTarget(null);
+    }
+  }
+
+  function openAddKbForm() {
+    setEditingKbId(null);
+    setKbType("local");
+    setKbName("");
+    setKbLocation("");
+    setKbBranch("");
+    setLocalKbError("");
+    setLocalKbSuccess("");
+    setShowKbForm(true);
+  }
+
+  function openEditKbForm(item: KnowledgeBaseItem) {
+    setEditingKbId(item.id);
+    setKbType(item.type);
+    setKbName(item.name);
+    setKbLocation(item.location);
+    setKbBranch(item.branch || "");
+    setLocalKbError("");
+    setLocalKbSuccess("");
+    setShowKbForm(true);
+  }
+
+  async function handleSaveKb(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingKb(true);
+    setLocalKbError("");
+    setLocalKbSuccess("");
+    try {
+      const res = await fetch("/api/knowledge-bases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingKbId ?? undefined,
+          name: kbName.trim(),
+          type: kbType,
+          location: kbLocation.trim(),
+          branch: kbType === "git" ? kbBranch.trim() : "",
+        }),
+      });
+      const json = (await res.json()) as {
+        knowledgeBases?: KnowledgeBaseItem[];
+        item?: KnowledgeBaseItem;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || "保存知识库失败");
+      }
+      if (json.knowledgeBases) {
+        onKnowledgeBasesChange?.(json.knowledgeBases);
+      }
+      setShowKbForm(false);
+      setEditingKbId(null);
+      setLocalKbSuccess(
+        kbType === "git"
+          ? `知识库「${json.item?.name || kbName}」已保存并同步`
+          : `知识库「${json.item?.name || kbName}」已保存`
+      );
+    } catch (err) {
+      setLocalKbError(err instanceof Error ? err.message : "保存知识库失败");
+    } finally {
+      setSavingKb(false);
+    }
+  }
+
+  async function handleSyncKb(item: KnowledgeBaseItem) {
+    setSyncingKbId(item.id);
+    setLocalKbError("");
+    setLocalKbSuccess("");
+    try {
+      const res = await fetch("/api/knowledge-bases", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id }),
+      });
+      const json = (await res.json()) as {
+        knowledgeBases?: KnowledgeBaseItem[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || "同步 Git 知识库失败");
+      }
+      if (json.knowledgeBases) {
+        onKnowledgeBasesChange?.(json.knowledgeBases);
+      }
+      setLocalKbSuccess(`Git 知识库「${item.name}」已拉取最新内容`);
+    } catch (err) {
+      setLocalKbError(err instanceof Error ? err.message : "同步 Git 知识库失败");
+    } finally {
+      setSyncingKbId(null);
+    }
+  }
+
+  async function handleDeleteKb(item: KnowledgeBaseItem) {
+    setDeletingKbId(item.id);
+    setLocalKbError("");
+    setLocalKbSuccess("");
+    try {
+      const res = await fetch(`/api/knowledge-bases?id=${encodeURIComponent(item.id)}`, {
+        method: "DELETE",
+      });
+      const json = (await res.json()) as {
+        knowledgeBases?: KnowledgeBaseItem[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || "删除知识库失败");
+      }
+      if (json.knowledgeBases) {
+        onKnowledgeBasesChange?.(json.knowledgeBases);
+      }
+      if (editingKbId === item.id) {
+        setEditingKbId(null);
+        setShowKbForm(false);
+      }
+      setLocalKbSuccess(`已移除知识库「${item.name}」`);
+    } catch (err) {
+      setLocalKbError(err instanceof Error ? err.message : "删除知识库失败");
+    } finally {
+      setDeletingKbId(null);
     }
   }
 
@@ -670,7 +825,7 @@ export function SettingsModal({
             >
               <BookOpen className="h-4 w-4 shrink-0" />
               <span className="flex-1">知识库</span>
-              {localKnowledgeDir || prdArchiveDir ? (
+              {knowledgeBases.length > 0 || prdArchiveDir ? (
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
               ) : null}
             </button>
@@ -857,11 +1012,27 @@ export function SettingsModal({
                   </div>
                 )}
 
+                {terminalNotice && (
+                  <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-4 py-2.5 text-xs text-blue-800">
+                    <div className="flex items-center gap-2">
+                      <Terminal className="h-3.5 w-3.5 shrink-0" />
+                      <span>{terminalNotice}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTerminalNotice("")}
+                      className="rounded p-0.5 text-blue-600 hover:bg-blue-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {!loading && !activeAgent && (
                   <div className="mb-5 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900">
                     {installedAgents.length > 0
                       ? "当前尚未绑定代理 CLI。请在下方「已安装」列表中开启 1 个代理，工作台功能与 MCP 配置即刻解锁。"
-                      : "本机暂未检测到可用的代理 CLI。请先在下方「可安装」中选择任意一款完成安装与登录，再点击「刷新」检测。"}
+                      : "本机暂未检测到可用的代理 CLI。请先自主安装任意一款（推荐下方 Qoder CLI），完成后点击「刷新检测」即可选用。"}
                   </div>
                 )}
 
@@ -962,8 +1133,8 @@ export function SettingsModal({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="mt-0.5 truncate font-mono text-xs text-[#71717a]">
-                                      {agent.commandPreview}
+                                    <div className="mt-0.5 truncate text-xs text-[#71717a]">
+                                      {agent.description}
                                     </div>
                                   </div>
                                 </div>
@@ -1212,8 +1383,17 @@ export function SettingsModal({
                                 </div>
                               )}
                               {testResult.state === "error" && (
-                                <div className="mt-2 ml-12 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
-                                  {testResult.message}
+                                <div className="mt-2 ml-12 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                                  <span className="min-w-0 flex-1">{testResult.message}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleOneClickLogin(agent.id, agent.name)}
+                                    disabled={launchingTerminalId === agent.id}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 transition hover:bg-red-100/60 disabled:opacity-50"
+                                  >
+                                    <Terminal className="h-3 w-3" />
+                                    <span>去终端登录</span>
+                                  </button>
                                 </div>
                               )}
                             </div>
@@ -1224,211 +1404,58 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* Section 2: Installable */}
+                {/* Section 2: Uninstalled (always expanded, clean refresh-only action) */}
                 {uninstalledAgents.length > 0 && (
                   <div>
                     <div className="mb-2.5 flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-[#18181b]">可安装</h3>
+                      <h3 className="text-sm font-semibold text-[#18181b]">
+                        其他支持的代理
+                      </h3>
                       <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11px] font-medium text-[#71717a]">
-                        {uninstalledAgents.length} 代理
+                        {uninstalledAgents.length} 未安装
                       </span>
                     </div>
 
                     <div className="overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
                       <div className="divide-y divide-black/[0.06]">
-                        {uninstalledAgents.map((agent) => {
-                          const isExpanded = expandedInstallId === agent.id;
-                          return (
-                            <div key={agent.id} className="px-4 py-3.5">
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="flex min-w-0 items-center gap-3">
-                                  <AgentLogo
-                                    agentId={agent.id}
-                                    className="h-9 w-9 opacity-80"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-sm font-medium text-[#3f3f46]">
-                                        {agent.name}
-                                      </span>
-                                      <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#71717a]">
-                                        未安装
-                                      </span>
-                                    </div>
-                                    <div className="mt-0.5 truncate font-mono text-xs text-[#a1a1aa]">
-                                      {agent.commandPreview}
-                                    </div>
-                                  </div>
+                        {uninstalledAgents.map((agent) => (
+                          <div
+                            key={agent.id}
+                            className="flex items-center justify-between gap-3 px-4 py-3.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <AgentLogo
+                                agentId={agent.id}
+                                className="h-9 w-9 opacity-80"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-sm font-medium text-[#3f3f46]">
+                                    {agent.name}
+                                  </span>
+                                  <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#71717a]">
+                                    未安装
+                                  </span>
                                 </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedInstallId(isExpanded ? null : agent.id)
-                                  }
-                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-black/[0.12] bg-white px-3 py-1.5 text-xs font-medium text-[#18181b] transition hover:bg-[#f4f4f5]"
-                                >
-                                  <Download className="h-3.5 w-3.5 text-[#52525b]" />
-                                  <span>安装</span>
-                                  {isExpanded ? (
-                                    <ChevronUp className="h-3.5 w-3.5 text-[#71717a]" />
-                                  ) : (
-                                    <ChevronDown className="h-3.5 w-3.5 text-[#71717a]" />
-                                  )}
-                                </button>
+                                <div className="mt-0.5 truncate text-xs text-[#71717a]">
+                                  请自主安装后点击「刷新检测」
+                                </div>
                               </div>
-
-                              {isExpanded && (() => {
-                                const activeGuide =
-                                  agent.installGuides?.[guidePlatform] ?? {
-                                    shellLabel: guidePlatform === "win" ? "Windows 终端" : "macOS 终端",
-                                    installCommand: agent.installCommand,
-                                    loginCommand: agent.loginCommand,
-                                    installNote: agent.installNote,
-                                  };
-                                return (
-                                <div className="mt-3 ml-12 rounded-xl border border-black/[0.07] bg-[#fafafa] p-3.5 text-xs">
-                                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-1.5 font-medium text-[#27272a]">
-                                      <Terminal className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
-                                      <span>
-                                        在 {activeGuide.shellLabel} 执行以下两步，完成后点「刷新」即可选用：
-                                      </span>
-                                    </div>
-                                    <div
-                                      role="tablist"
-                                      aria-label="选择操作系统"
-                                      className="inline-flex shrink-0 items-center rounded-lg border border-black/[0.08] bg-white p-0.5 text-[11px]"
-                                    >
-                                      {(
-                                        [
-                                          { id: "mac", label: "macOS" },
-                                          { id: "win", label: "Windows" },
-                                        ] as const
-                                      ).map((item) => (
-                                        <button
-                                          key={item.id}
-                                          type="button"
-                                          role="tab"
-                                          aria-selected={guidePlatform === item.id}
-                                          onClick={() => {
-                                            guidePlatformTouchedRef.current = true;
-                                            setGuidePlatform(item.id);
-                                          }}
-                                          className={`rounded-md px-2 py-0.5 font-medium transition ${
-                                            guidePlatform === item.id
-                                              ? "bg-[#18181b] text-white"
-                                              : "text-[#52525b] hover:text-[#18181b]"
-                                          }`}
-                                        >
-                                          {item.label}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-
-                                  <div className="space-y-2">
-                                    <div>
-                                      <div className="mb-1 text-[11px] text-[#71717a]">
-                                        1. 安装 CLI
-                                      </div>
-                                      <div className="flex items-center justify-between gap-2 rounded-lg border border-black/[0.08] bg-white px-3 py-2 font-mono text-[11px] text-[#18181b]">
-                                        <code className="min-w-0 break-all">
-                                          {activeGuide.installCommand}
-                                        </code>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleCopy(
-                                              activeGuide.installCommand,
-                                              `${agent.id}-${guidePlatform}-install`
-                                            )
-                                          }
-                                          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#52525b] hover:bg-black/[0.05]"
-                                        >
-                                          {copiedKey === `${agent.id}-${guidePlatform}-install` ? (
-                                            <>
-                                              <Check className="h-3 w-3 text-emerald-600" />
-                                              <span className="text-emerald-700">已复制</span>
-                                            </>
-                                          ) : (
-                                            <>
-                                              <Copy className="h-3 w-3" />
-                                              <span>复制</span>
-                                            </>
-                                          )}
-                                        </button>
-                                      </div>
-                                    </div>
-
-                                    <div>
-                                      <div className="mb-1 text-[11px] text-[#71717a]">
-                                        2. 首次授权登录
-                                      </div>
-                                      <div className="flex items-center justify-between gap-2 rounded-lg border border-black/[0.08] bg-white px-3 py-2 font-mono text-[11px] text-[#18181b]">
-                                        <code className="min-w-0 break-all">
-                                          {activeGuide.loginCommand}
-                                        </code>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleCopy(
-                                              activeGuide.loginCommand,
-                                              `${agent.id}-${guidePlatform}-login`
-                                            )
-                                          }
-                                          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#52525b] hover:bg-black/[0.05]"
-                                        >
-                                          {copiedKey === `${agent.id}-${guidePlatform}-login` ? (
-                                            <>
-                                              <Check className="h-3 w-3 text-emerald-600" />
-                                              <span className="text-emerald-700">已复制</span>
-                                            </>
-                                          ) : (
-                                            <>
-                                              <Copy className="h-3 w-3" />
-                                              <span>复制</span>
-                                            </>
-                                          )}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {activeGuide.installNote && (
-                                    <p className="mt-2.5 text-[11px] text-[#71717a]">
-                                      提示：{activeGuide.installNote}
-                                    </p>
-                                  )}
-
-                                  <div className="mt-3 flex items-center justify-between gap-2">
-                                    <a
-                                      href={agent.docsUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#52525b] underline-offset-2 hover:text-[#18181b] hover:underline"
-                                    >
-                                      <span>查看官方安装文档</span>
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                    <button
-                                      type="button"
-                                      onClick={() => void fetchAgents(true)}
-                                      disabled={loading}
-                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
-                                    >
-                                      <RefreshCw
-                                        className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
-                                      />
-                                      <span>我已安装，重新检测</span>
-                                    </button>
-                                  </div>
-                                </div>
-                                );
-                              })()}
                             </div>
-                          );
-                        })}
+
+                            <button
+                              type="button"
+                              onClick={() => void fetchAgents(true)}
+                              disabled={loading}
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-black/[0.12] bg-white px-3 py-1.5 text-xs font-medium text-[#18181b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-3.5 w-3.5 text-[#52525b] ${loading ? "animate-spin" : ""}`}
+                              />
+                              <span>刷新检测</span>
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -1715,70 +1742,274 @@ export function SettingsModal({
                 )}
               </div>
             ) : activeTab === "local-kb" ? (
-              /* Tab 3: Local Knowledge Base & PRD Archive */
+              /* Tab 3: Knowledge Bases (Local + Git) & PRD Archive */
               <div className="space-y-4">
-                <div className="overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
-                  <div className="flex items-center gap-3 border-b border-black/[0.06] px-5 py-4">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#fafafa] text-[#18181b]">
-                      <BookOpen className="h-4 w-4" />
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold text-[#18181b]">
-                          本地知识库目录
-                        </h3>
-                        {localKnowledgeDir ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                            <CheckCircle2 className="h-3 w-3" />
-                            已配置
-                          </span>
-                        ) : (
-                          <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#71717a]">
-                            未配置
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-xs text-[#71717a]">
-                        开启「关联本地知识库」后，检索该目录中的 Markdown / TXT / Word 文档，辅助需求澄清、流程图与 PRD 编写。
-                      </p>
-                    </div>
+                {(localKbError || localKbSuccess) && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                      localKbError
+                        ? "border-red-200 bg-red-50/70 text-red-700"
+                        : "border-emerald-200 bg-emerald-50/70 text-emerald-700"
+                    }`}
+                  >
+                    {localKbError || localKbSuccess}
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-5">
-                    <div className="min-w-0 flex-1 rounded-xl border border-black/[0.07] bg-[#fafafa] px-3.5 py-2.5 font-mono text-xs text-[#18181b]">
-                      {localKnowledgeDir ? (
-                        <span className="break-all">{localKnowledgeDir}</span>
-                      ) : (
-                        <span className="font-sans text-[#a1a1aa]">
-                          暂未选择本地知识库目录
-                        </span>
-                      )}
+                )}
+
+                <div className="overflow-hidden rounded-2xl border border-black/[0.08] bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] px-5 py-4">
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#fafafa] text-[#18181b]">
+                        <BookOpen className="h-4 w-4" />
+                      </span>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-semibold text-[#18181b]">
+                            关联知识库
+                          </h3>
+                          {knowledgeBases.length > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              已配置 {knowledgeBases.length} 个
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#71717a]">
+                              未配置
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-[#71717a]">
+                          支持添加多个本地目录或 Git 仓库作为知识库，在「需求内容」阶段可按当前需求手动勾选启用。
+                        </p>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={Boolean(savingDirTarget)}
-                        onClick={() => setFolderPickerTarget("localKnowledgeDir")}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
+                    <button
+                      type="button"
+                      onClick={openAddKbForm}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#27272a]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>添加知识库</span>
+                    </button>
+                  </div>
+
+                  <div className="p-5 space-y-3">
+                    {knowledgeBases.length === 0 && !showKbForm ? (
+                      <div className="rounded-xl border border-dashed border-black/[0.1] bg-[#fafafa] px-4 py-6 text-center text-xs text-[#71717a]">
+                        暂未关联知识库。点击右上角「添加知识库」，支持本地文件目录或 Git 仓库地址。
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {knowledgeBases.map((kb) => (
+                          <div
+                            key={kb.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/[0.08] bg-[#fafafa] px-3.5 py-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1 rounded-md border border-black/[0.08] bg-white px-2 py-0.5 text-[11px] font-medium text-[#3f3f46]">
+                                  {kb.type === "git" ? (
+                                    <GitBranch className="h-3 w-3 text-[#52525b]" />
+                                  ) : (
+                                    <FolderOpen className="h-3 w-3 text-[#52525b]" />
+                                  )}
+                                  {kb.type === "git" ? "Git 仓库" : "本地目录"}
+                                </span>
+                                <span className="text-xs font-semibold text-[#18181b]">
+                                  {kb.name}
+                                </span>
+                                {kb.type === "git" && kb.branch && (
+                                  <span className="rounded-md bg-black/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-[#52525b]">
+                                    {kb.branch}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-1 break-all font-mono text-[11px] text-[#52525b]">
+                                {kb.location}
+                              </p>
+                              {kb.type === "git" && (kb.lastSyncedAt || kb.syncError) && (
+                                <p
+                                  className={`mt-1 text-[11px] ${
+                                    kb.syncError ? "text-red-600" : "text-[#71717a]"
+                                  }`}
+                                >
+                                  {kb.syncError
+                                    ? `同步失败：${kb.syncError}`
+                                    : `最近同步：${new Date(kb.lastSyncedAt!).toLocaleString()}`}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {kb.type === "git" && (
+                                <button
+                                  type="button"
+                                  disabled={syncingKbId === kb.id || deletingKbId === kb.id}
+                                  onClick={() => void handleSyncKb(kb)}
+                                  title="拉取最新内容"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                                >
+                                  {syncingKbId === kb.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>同步</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={deletingKbId === kb.id}
+                                onClick={() => openEditKbForm(kb)}
+                                title="编辑"
+                                className="inline-flex items-center gap-1 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#52525b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                <span>编辑</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingKbId === kb.id}
+                                onClick={() => void handleDeleteKb(kb)}
+                                title="删除"
+                                className="inline-flex items-center gap-1 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                              >
+                                {deletingKbId === kb.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                                <span>删除</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {showKbForm && (
+                      <form
+                        onSubmit={(e) => void handleSaveKb(e)}
+                        className="space-y-3 rounded-xl border border-black/[0.1] bg-[#fafafa] p-4"
                       >
-                        {savingDirTarget === "localKnowledgeDir" ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        )}
-                        <span>{localKnowledgeDir ? "更换目录" : "选择目录"}</span>
-                      </button>
-                      {localKnowledgeDir && (
-                        <button
-                          type="button"
-                          disabled={Boolean(savingDirTarget)}
-                          onClick={() => void handleSaveDir("localKnowledgeDir", "")}
-                          className="inline-flex items-center gap-1 rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs font-medium text-[#52525b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>清除</span>
-                        </button>
-                      )}
-                    </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[#18181b]">
+                            {editingKbId ? "编辑知识库" : "添加知识库"}
+                          </span>
+                          <div className="inline-flex rounded-lg border border-black/[0.08] bg-white p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKbType("local");
+                                setKbLocation("");
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                                kbType === "local"
+                                  ? "bg-[#18181b] text-white"
+                                  : "text-[#52525b] hover:text-[#18181b]"
+                              }`}
+                            >
+                              <FolderOpen className="h-3 w-3" />
+                              本地文件地址
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKbType("git");
+                                setKbLocation("");
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                                kbType === "git"
+                                  ? "bg-[#18181b] text-white"
+                                  : "text-[#52525b] hover:text-[#18181b]"
+                              }`}
+                            >
+                              <GitBranch className="h-3 w-3" />
+                              Git 仓库地址
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-[#52525b]">
+                              知识库名称（可选，留空自动识别）
+                            </label>
+                            <input
+                              type="text"
+                              value={kbName}
+                              onChange={(e) => setKbName(e.target.value)}
+                              placeholder={kbType === "git" ? "如：供应链业务规范" : "如：产品历史 PRD"}
+                              className="w-full rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs text-[#18181b] outline-none focus:border-[#18181b]"
+                            />
+                          </div>
+                          {kbType === "git" && (
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-[#52525b]">
+                                分支（可选，留空默认分支）
+                              </label>
+                              <input
+                                type="text"
+                                value={kbBranch}
+                                onChange={(e) => setKbBranch(e.target.value)}
+                                placeholder="main"
+                                className="w-full rounded-xl border border-black/[0.1] bg-white px-3 py-2 font-mono text-xs text-[#18181b] outline-none focus:border-[#18181b]"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-[#52525b]">
+                            {kbType === "git" ? "Git 仓库地址" : "本地文件夹路径"}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={kbLocation}
+                              onChange={(e) => setKbLocation(e.target.value)}
+                              placeholder={
+                                kbType === "git"
+                                  ? "https://github.com/org/docs.git 或 git@..."
+                                  : "/Users/.../knowledge-docs"
+                              }
+                              className="min-w-0 flex-1 rounded-xl border border-black/[0.1] bg-white px-3 py-2 font-mono text-xs text-[#18181b] outline-none focus:border-[#18181b]"
+                            />
+                            {kbType === "local" && (
+                              <button
+                                type="button"
+                                onClick={() => setFolderPickerTarget("localKnowledgeDir")}
+                                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs font-medium text-[#18181b] transition hover:bg-[#f4f4f5]"
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" />
+                                <span>浏览选择</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={savingKb}
+                            onClick={() => {
+                              setShowKbForm(false);
+                              setEditingKbId(null);
+                            }}
+                            className="rounded-xl border border-black/[0.1] bg-white px-3 py-1.5 text-xs font-medium text-[#52525b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingKb || !kbLocation.trim()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
+                          >
+                            {savingKb && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            <span>{kbType === "git" ? "保存并拉取" : "保存"}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 </div>
 
@@ -1905,12 +2136,18 @@ export function SettingsModal({
         initialPath={
           folderPickerTarget === "prdArchiveDir"
             ? prdArchiveDir
-            : localKnowledgeDir
+            : kbLocation || localKnowledgeDir
         }
         onSelect={(selectedPath) => {
           const target = folderPickerTarget;
           setFolderPickerTarget(null);
-          if (target) {
+          if (target === "localKnowledgeDir") {
+            setKbLocation(selectedPath);
+            if (!kbName.trim()) {
+              const seg = selectedPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+              if (seg) setKbName(seg);
+            }
+          } else if (target) {
             void handleSaveDir(target, selectedPath);
           }
         }}

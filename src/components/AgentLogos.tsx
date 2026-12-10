@@ -32,6 +32,58 @@ const AGENT_LOGO_META: Record<
     src: "/agent-logos/codebuddy.svg",
     imgClass: "h-[74%] w-[74%] rounded-[5px]",
   },
+  claude: {
+    src: "/agent-logos/claude.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  gemini: {
+    src: "/agent-logos/gemini.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  grok: {
+    src: "/agent-logos/grok.svg",
+    imgClass: "h-[60%] w-[60%]",
+  },
+  minimax: {
+    src: "/agent-logos/minimax.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  deepseek: {
+    src: "/agent-logos/deepseek.svg",
+    imgClass: "h-[64%] w-[64%]",
+  },
+  glm: {
+    src: "/agent-logos/glm.svg",
+    imgClass: "h-[64%] w-[64%]",
+  },
+  trae: {
+    src: "/agent-logos/trae.svg",
+    imgClass: "h-[64%] w-[64%]",
+  },
+  hermes: {
+    src: "/agent-logos/hermes.svg",
+    imgClass: "h-[64%] w-[64%]",
+  },
+  cursor: {
+    src: "/agent-logos/cursor.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  opencode: {
+    src: "/agent-logos/opencode.svg",
+    imgClass: "h-[60%] w-[60%]",
+  },
+  copilot: {
+    src: "/agent-logos/copilot.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  qwen: {
+    src: "/agent-logos/qwen.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
+  kimi: {
+    src: "/agent-logos/kimi.svg",
+    imgClass: "h-[62%] w-[62%]",
+  },
 };
 
 export function AgentLogo({ agentId, className = "h-8 w-8" }: AgentLogoProps) {

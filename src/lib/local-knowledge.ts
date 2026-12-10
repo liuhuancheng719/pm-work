@@ -1,7 +1,12 @@
+import { execFile } from "node:child_process";
 import fs from "fs/promises";
 import path from "path";
+import { promisify } from "node:util";
 import mammoth from "mammoth";
-import type { CodeMatchItem } from "@/types/workbench";
+import { getWorkbenchDataDir } from "@/lib/data-dir";
+import type { CodeMatchItem, KnowledgeBaseItem } from "@/types/workbench";
+
+const execFileAsync = promisify(execFile);
 
 const IGNORED_DIRS = new Set([
   "node_modules",
@@ -165,6 +170,140 @@ export async function searchLocalKnowledgeBase(
   await walk(resolvedRoot, 0);
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, maxItems);
+}
+
+export function isValidGitUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("-") || /[\s\r\n\0]/.test(trimmed)) {
+    return false;
+  }
+  const scheme = /^(?:https?|ssh|git):\/\//i.exec(trimmed);
+  if (scheme) {
+    const authority = trimmed.slice(scheme[0].length).split(/[/?#]/, 1)[0];
+    if (!authority || authority.includes("@") || trimmed.includes("\\")) return false;
+    try {
+      return Boolean(new URL(trimmed).hostname);
+    } catch {
+      return false;
+    }
+  }
+  return /^[a-zA-Z0-9._-]+@[^:@/\\\s]+:.+$/.test(trimmed);
+}
+
+export function getGitKnowledgeRepoDir(id: string): string {
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return path.join(getWorkbenchDataDir(), "knowledge-repos", safeId);
+}
+
+async function runGit(args: string[], timeout = 60_000): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("git", args, {
+      timeout,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return stdout.trim();
+  } catch (err) {
+    const msg =
+      err && typeof err === "object" && "stderr" in err && typeof err.stderr === "string"
+        ? err.stderr.trim()
+        : "";
+    const detail = msg || (err instanceof Error ? err.message : "Git 操作失败");
+    throw new Error(detail.replace(/([a-z][\w+.-]*:\/\/)[^/\s"'<>?#]*@/gi, "$1[已隐藏]@"));
+  }
+}
+
+export async function syncGitKnowledgeBase(
+  item: KnowledgeBaseItem
+): Promise<{ localDir: string; syncedAt: string }> {
+  const repoUrl = item.location.trim();
+  if (!isValidGitUrl(repoUrl)) {
+    throw new Error("请使用不含内嵌凭据的 Git URL，或使用 git@主机:仓库路径");
+  }
+  const branch = item.branch?.trim() || "";
+  if (branch.startsWith("-") || /[\s\r\n\0]/.test(branch)) {
+    throw new Error("Git 分支名格式无效");
+  }
+
+  const localDir = getGitKnowledgeRepoDir(item.id);
+  const gitDirExists = await fs
+    .stat(path.join(localDir, ".git"))
+    .then((s) => s.isDirectory())
+    .catch(() => false);
+
+  let needsClone = !gitDirExists;
+  if (gitDirExists) {
+    const currentOrigin = await runGit(["-C", localDir, "remote", "get-url", "origin"]).catch(
+      () => ""
+    );
+    if (currentOrigin !== repoUrl) {
+      await fs.rm(localDir, { recursive: true, force: true });
+      needsClone = true;
+    }
+  }
+
+  if (needsClone) {
+    await fs.mkdir(path.dirname(localDir), { recursive: true });
+    const cloneArgs = ["clone", "--depth", "1"];
+    if (branch) {
+      cloneArgs.push("--branch", branch);
+    }
+    cloneArgs.push(repoUrl, localDir);
+    await runGit(cloneArgs);
+  } else {
+    const fetchArgs = ["-C", localDir, "fetch", "--depth", "1", "origin"];
+    if (branch) {
+      fetchArgs.push(branch);
+    }
+    await runGit(fetchArgs);
+    await runGit(["-C", localDir, "reset", "--hard", "FETCH_HEAD"]);
+  }
+
+  return { localDir, syncedAt: new Date().toISOString() };
+}
+
+export async function removeGitKnowledgeRepo(id: string): Promise<void> {
+  const localDir = getGitKnowledgeRepoDir(id);
+  await fs.rm(localDir, { recursive: true, force: true }).catch(() => {});
+}
+
+export async function resolveKnowledgeBaseDir(item: KnowledgeBaseItem): Promise<string> {
+  if (item.type === "local") {
+    return path.resolve(item.location.trim());
+  }
+  const localDir = getGitKnowledgeRepoDir(item.id);
+  const exists = await fs
+    .stat(path.join(localDir, ".git"))
+    .then((s) => s.isDirectory())
+    .catch(() => false);
+  if (!exists) {
+    await syncGitKnowledgeBase(item);
+  }
+  return localDir;
+}
+
+export async function searchMultipleKnowledgeBases(
+  items: KnowledgeBaseItem[],
+  query: string,
+  maxItems = 8
+): Promise<CodeMatchItem[]> {
+  if (!items.length) return [];
+  const allMatches: CodeMatchItem[] = [];
+  const multi = items.length > 1;
+
+  for (const item of items) {
+    const dir = await resolveKnowledgeBaseDir(item);
+    const matches = await searchLocalKnowledgeBase(dir, query, maxItems);
+    for (const m of matches) {
+      allMatches.push({
+        ...m,
+        filePath: multi ? `[${item.name}] ${m.filePath}` : m.filePath,
+      });
+    }
+  }
+
+  allMatches.sort((a, b) => b.score - a.score);
+  return allMatches.slice(0, maxItems);
 }
 
 function sanitizeFileName(raw: string): string {

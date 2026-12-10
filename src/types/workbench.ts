@@ -3,7 +3,20 @@ export type AgentCliId =
   | "qoderclicn"
   | "qodercli"
   | "antigravity"
-  | "codebuddy";
+  | "codebuddy"
+  | "gemini"
+  | "grok"
+  | "minimax"
+  | "deepseek"
+  | "glm"
+  | "trae"
+  | "hermes"
+  | "claude"
+  | "cursor"
+  | "opencode"
+  | "copilot"
+  | "qwen"
+  | "kimi";
 
 export type AgentReasoningEffort =
   | ""
@@ -85,6 +98,19 @@ export interface PublicMcpServerConfig {
 export const DEFAULT_HELPDESK_STATUS_FILTER = "复审通过,待确认";
 export const DEFAULT_HELPDESK_MCP_URL = "https://helpdesk.tcsl.com.cn/mcp";
 
+export type KnowledgeBaseType = "local" | "git";
+export const LEGACY_LOCAL_KNOWLEDGE_BASE_ID = "kb-local-legacy";
+
+export interface KnowledgeBaseItem {
+  id: string;
+  name: string;
+  type: KnowledgeBaseType;
+  location: string;
+  branch?: string;
+  lastSyncedAt?: string;
+  syncError?: string;
+}
+
 export interface WorkbenchConfig {
   helpdeskApiKey?: string;
   helpdeskPmName?: string;
@@ -101,6 +127,7 @@ export interface WorkbenchConfig {
   knowledgeSpaceId?: string;
   knowledgeApiKey?: string;
   knowledgeRepoCount?: number;
+  knowledgeBases?: KnowledgeBaseItem[];
   localKnowledgeDir?: string;
   prdArchiveDir?: string;
   selectedAgentId?: AgentCliId | "";
@@ -122,6 +149,7 @@ export interface PublicWorkbenchConfig {
   knowledgeSpaceId: string;
   knowledgeApiKeyMasked: string;
   knowledgeRepoCount: number;
+  knowledgeBases: KnowledgeBaseItem[];
   localKnowledgeDir: string;
   prdArchiveDir: string;
   selectedAgentId: AgentCliId | "";
@@ -297,6 +325,7 @@ export interface WorkflowState {
   enableCodeMatch: boolean;
   codeDir: string;
   codeMatchResult: { requirement: string; codeDir: string; matches: CodeMatchItem[] } | null;
+  enabledKnowledgeBaseIds?: string[];
   enableLocalKnowledge?: boolean;
   localKnowledgeMatchResult?: {
     requirement: string;

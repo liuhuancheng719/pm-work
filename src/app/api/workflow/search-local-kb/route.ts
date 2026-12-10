@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { searchLocalKnowledgeBase } from "@/lib/local-knowledge";
+import { searchMultipleKnowledgeBases } from "@/lib/local-knowledge";
 import { withApiLogging } from "@/lib/logger";
 import { readConfig } from "@/lib/storage";
 
@@ -8,6 +8,7 @@ export const POST = withApiLogging("workflow/search-local-kb", async (req: Reque
     const body = (await req.json()) as {
       title?: string;
       requirement?: string;
+      knowledgeBaseIds?: string[];
     };
 
     const query = [body.title?.trim(), body.requirement?.trim()].filter(Boolean).join("\n");
@@ -16,19 +17,35 @@ export const POST = withApiLogging("workflow/search-local-kb", async (req: Reque
     }
 
     const config = await readConfig();
-    const localKnowledgeDir = config.localKnowledgeDir?.trim() || "";
-    if (!localKnowledgeDir) {
+    const allKbs = config.knowledgeBases ?? [];
+    const requestedIds = Array.isArray(body.knowledgeBaseIds)
+      ? body.knowledgeBaseIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : null;
+
+    const selectedKbs = requestedIds
+      ? allKbs.filter((kb) => requestedIds.includes(kb.id))
+      : allKbs;
+
+    if (!selectedKbs.length) {
       return NextResponse.json(
-        { error: "请先在「设置 → 知识库」中选择本地知识库目录" },
+        {
+          error: requestedIds
+            ? "请先勾选要启用的知识库"
+            : "请先在「设置 → 知识库」中添加本地或 Git 知识库",
+        },
         { status: 400 }
       );
     }
 
-    const matches = await searchLocalKnowledgeBase(localKnowledgeDir, query);
-    return NextResponse.json({ matches, dir: localKnowledgeDir });
+    const matches = await searchMultipleKnowledgeBases(selectedKbs, query);
+    const kbKey = `kb:${selectedKbs
+      .map((kb) => kb.id)
+      .sort()
+      .join(",")}`;
+    return NextResponse.json({ matches, dir: kbKey });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "本地知识库检索失败" },
+      { error: err instanceof Error ? err.message : "知识库检索失败" },
       { status: 500 }
     );
   }

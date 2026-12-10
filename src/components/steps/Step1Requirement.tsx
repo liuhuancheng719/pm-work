@@ -9,6 +9,7 @@ import {
   ChevronUp,
   CircleHelp,
   FileText,
+  FolderOpen,
   GitBranch,
   Layout,
   Loader2,
@@ -21,6 +22,7 @@ import { handleCardLightMove } from "@/components/ExpandDock";
 import type {
   ClarificationAnswer,
   CodeMatchItem,
+  KnowledgeBaseItem,
   PromptField,
   PublicMcpServerConfig,
   WorkflowState,
@@ -38,6 +40,9 @@ export interface Step1RequirementProps {
   onToggleMcp: (id: string, enabled: boolean) => void;
   onOpenMcpSettings: () => void;
   onAnalyzeCode: () => void;
+  knowledgeBases: KnowledgeBaseItem[];
+  enabledKnowledgeBaseIds: string[];
+  onToggleKnowledgeBase: (id: string, enabled: boolean) => void;
   enableLocalKnowledge: boolean;
   localKnowledgeDir: string;
   localKnowledgeMatch: { requirement: string; dir: string; matches: CodeMatchItem[] } | null;
@@ -73,6 +78,9 @@ export function Step1Requirement({
   onToggleMcp,
   onOpenMcpSettings,
   onAnalyzeCode,
+  knowledgeBases,
+  enabledKnowledgeBaseIds,
+  onToggleKnowledgeBase,
   enableLocalKnowledge,
   localKnowledgeDir,
   localKnowledgeMatch,
@@ -104,10 +112,10 @@ export function Step1Requirement({
   const clarificationReady = Boolean(clarification?.complete && !clarificationStale);
   const skipDisabled = Boolean(busy || listening || !hasRequirement);
   const primaryDisabled = Boolean(
-    busy || listening || needsLocalKnowledgeDir || !hasRequirement
+    busy || listening || !hasRequirement
   );
   const localKbSearchDisabled = Boolean(
-    busy || listening || needsLocalKnowledgeDir || !hasRequirement
+    busy || listening || enabledKnowledgeBaseIds.length === 0 || !hasRequirement
   );
 
   useEffect(() => {
@@ -253,109 +261,130 @@ export function Step1Requirement({
 
           {/* Section 2: Knowledge Base */}
           <div className="py-3.5">
-            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
-              <BookOpen className="h-3.5 w-3.5 text-[#52525b]" />
-              <span>关联知识库</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div
-                className={`inline-flex items-center gap-2.5 rounded-xl border px-3 py-1.5 transition-colors ${
-                  enableLocalKnowledge
-                    ? "border-[#18181b]/25 bg-white shadow-2xs"
-                    : "border-black/[0.08] bg-white/75"
-                }`}
-              >
-                <span className="text-xs font-medium text-[#18181b]">本地知识库</span>
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
+                <BookOpen className="h-3.5 w-3.5 text-[#52525b]" />
+                <span>关联知识库</span>
+              </div>
+              {knowledgeBases.length > 0 && (
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={enableLocalKnowledge}
-                  aria-label="是否关联本地知识库"
+                  onClick={onOpenLocalKbSettings}
                   disabled={Boolean(busy)}
-                  onClick={() => onToggleLocalKnowledge(!enableLocalKnowledge)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
-                    enableLocalKnowledge ? "bg-[#18181b]" : "bg-black/15"
-                  }`}
+                  className="text-[11px] font-medium text-[#71717a] transition hover:text-[#18181b] disabled:opacity-50"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                      enableLocalKnowledge ? "translate-x-4" : "translate-x-0"
-                    }`}
-                  />
+                  管理知识库
                 </button>
-              </div>
+              )}
             </div>
 
-            {enableLocalKnowledge && (
-              <div className="mt-3 space-y-2.5 border-t border-black/[0.06] pt-3">
-                {!localKnowledgeDir ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
-                    <span>尚未配置本地知识库目录，请前往设置选择目录后再检索。</span>
-                    <button
-                      type="button"
-                      onClick={onOpenLocalKbSettings}
-                      disabled={Boolean(busy)}
-                      className="mac-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
-                    >
-                      <Settings className="h-3.5 w-3.5" />
-                      前往设置目录
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-[#52525b]">
-                      <span className="truncate font-mono text-[11px] text-[#3f3f46]" title={localKnowledgeDir}>
-                        目录：{localKnowledgeDir}
+            {knowledgeBases.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-black/[0.08] bg-white/70 px-3.5 py-2.5 text-xs text-[#52525b]">
+                <span>暂未配置知识库，可添加多个本地目录或 Git 仓库并在当前需求中手动启用。</span>
+                <button
+                  type="button"
+                  onClick={onOpenLocalKbSettings}
+                  disabled={Boolean(busy)}
+                  className="mac-btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  前往设置添加
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {knowledgeBases.map((kb) => {
+                    const enabled = enabledKnowledgeBaseIds.includes(kb.id);
+                    return (
+                      <div
+                        key={kb.id}
+                        title={kb.location}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 transition-colors ${
+                          enabled
+                            ? "border-[#18181b]/25 bg-white shadow-2xs"
+                            : "border-black/[0.08] bg-white/75"
+                        }`}
+                      >
+                        {kb.type === "git" ? (
+                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                        )}
+                        <span className="max-w-[160px] truncate text-xs font-medium text-[#18181b]">
+                          {kb.name}
+                        </span>
+                        <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#71717a]">
+                          {kb.type === "git" ? "Git" : "本地"}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={enabled}
+                          aria-label={`是否启用知识库 ${kb.name}`}
+                          disabled={Boolean(busy)}
+                          onClick={() => onToggleKnowledgeBase(kb.id, !enabled)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
+                            enabled ? "bg-[#18181b]" : "bg-black/15"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                              enabled ? "translate-x-4" : "translate-x-0"
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {enabledKnowledgeBaseIds.length > 0 && (
+                  <div className="mt-3 space-y-2.5 border-t border-black/[0.06] pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-[#52525b]">
+                        当前需求已启用 {enabledKnowledgeBaseIds.length} 个知识库
                       </span>
                       <button
                         type="button"
-                        onClick={onOpenLocalKbSettings}
-                        disabled={Boolean(busy)}
-                        className="mac-btn-subtle px-2.5 py-1 text-[11px]"
+                        onClick={onSearchLocalKnowledge}
+                        disabled={localKbSearchDisabled}
+                        className="mac-btn-accent px-4 py-2"
                       >
-                        去设置管理
+                        {busy === "search-local-kb" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <BookOpen className="h-3.5 w-3.5" />
+                        )}
+                        检索知识库
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={onSearchLocalKnowledge}
-                      disabled={localKbSearchDisabled}
-                      className="mac-btn-accent px-4 py-2"
-                    >
-                      {busy === "search-local-kb" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <BookOpen className="h-3.5 w-3.5" />
-                      )}
-                      检索知识库
-                    </button>
-                  </div>
-                )}
-
-                {localKnowledgeMatch && (
-                  <div className="mac-subcard p-3 text-xs text-[#18181b]">
-                    <p className="font-semibold text-[#18181b]">
-                      {localKnowledgeMatch.matches.length
-                        ? `已检索到 ${localKnowledgeMatch.matches.length} 份相关本地文档`
-                        : "未在本地知识库中检索到相关文档"}
-                    </p>
-                    {localKnowledgeMatch.matches.length > 0 && (
-                      <ul className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-[#3f3f46]">
-                        {localKnowledgeMatch.matches.map(({ filePath }) => (
-                          <li
-                            key={filePath}
-                            className="break-all rounded-lg border border-black/[0.08] bg-white/75 px-2.5 py-1"
-                          >
-                            {filePath}
-                          </li>
-                        ))}
-                      </ul>
+                    {localKnowledgeMatch && (
+                      <div className="mac-subcard p-3 text-xs text-[#18181b]">
+                        <p className="font-semibold text-[#18181b]">
+                          {localKnowledgeMatch.matches.length
+                            ? `已检索到 ${localKnowledgeMatch.matches.length} 份相关文档`
+                            : "未在所选知识库中检索到相关文档"}
+                        </p>
+                        {localKnowledgeMatch.matches.length > 0 && (
+                          <ul className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-[#3f3f46]">
+                            {localKnowledgeMatch.matches.map(({ filePath }) => (
+                              <li
+                                key={filePath}
+                                className="break-all rounded-lg border border-black/[0.08] bg-white/75 px-2.5 py-1"
+                              >
+                                {filePath}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         </div>

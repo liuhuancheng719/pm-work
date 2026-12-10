@@ -19,6 +19,7 @@ function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
     knowledgeSpaceId: spaceId,
     knowledgeApiKeyMasked: key ? maskApiKey(key) : "",
     knowledgeRepoCount: config.knowledgeRepoCount ?? 0,
+    knowledgeBases: config.knowledgeBases ?? [],
     localKnowledgeDir: config.localKnowledgeDir?.trim() || "",
     prdArchiveDir: config.prdArchiveDir?.trim() || "",
     selectedAgentId,

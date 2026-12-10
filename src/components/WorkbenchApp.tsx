@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
 import { getNativeBridge } from "@/components/AppUpdatePanel";
+import { AppUpdatePromptModal } from "@/components/AppUpdatePromptModal";
 import { ExpandToggleButton, handleCardLightMove } from "@/components/ExpandDock";
 import { IntakeDesk } from "@/components/IntakeDesk";
 import { LiquidStepper } from "@/components/LiquidStepper";
@@ -150,6 +151,7 @@ export function WorkbenchApp() {
     knowledgeSpaceId: "",
     knowledgeApiKeyMasked: "",
     knowledgeRepoCount: 0,
+    knowledgeBases: [],
     localKnowledgeDir: "",
     prdArchiveDir: "",
     selectedAgentId: "",
@@ -227,16 +229,20 @@ export function WorkbenchApp() {
     state.codeMatchResult?.codeDir === enabledMcpKey
       ? state.codeMatchResult
       : null;
-  const enableLocalKnowledge = Boolean(state.enableLocalKnowledge);
+  const validKbIdSet = new Set((config.knowledgeBases ?? []).map((kb) => kb.id));
+  const enabledKnowledgeBaseIds = (state.enabledKnowledgeBaseIds ?? []).filter((id) =>
+    validKbIdSet.has(id)
+  );
+  const enabledKbKey = `kb:${[...enabledKnowledgeBaseIds].sort().join(",")}`;
+  const enableLocalKnowledge = enabledKnowledgeBaseIds.length > 0;
   const localKnowledgeMatch =
     enableLocalKnowledge &&
-    Boolean(config.localKnowledgeDir) &&
     state.localKnowledgeMatchResult?.requirement === state.requirement &&
-    state.localKnowledgeMatchResult?.dir === config.localKnowledgeDir &&
+    state.localKnowledgeMatchResult?.dir === enabledKbKey &&
     (state.localKnowledgeMatchResult?.title ?? "") === state.title.trim()
       ? state.localKnowledgeMatchResult
       : null;
-  const needsLocalKnowledgeDir = enableLocalKnowledge && !config.localKnowledgeDir;
+  const needsLocalKnowledgeDir = false;
 
   const hasAnyWorkflowInput = Boolean(
     state.requirement.trim() ||
@@ -705,6 +711,22 @@ export function WorkbenchApp() {
     });
   }
 
+  function handleToggleKnowledgeBase(id: string, nextEnabled: boolean) {
+    setState((prev) => {
+      const currentIds = prev.enabledKnowledgeBaseIds ?? [];
+      const exists = currentIds.includes(id);
+      if (nextEnabled === exists) return prev;
+      const nextIds = nextEnabled
+        ? [...currentIds, id]
+        : currentIds.filter((item) => item !== id);
+      return {
+        ...prev,
+        enabledKnowledgeBaseIds: nextIds,
+        enableLocalKnowledge: nextIds.length > 0,
+      };
+    });
+  }
+
   function handleToggleLocalKnowledge(nextEnabled: boolean) {
     setState((prev) =>
       Boolean(prev.enableLocalKnowledge) === nextEnabled
@@ -847,28 +869,34 @@ export function WorkbenchApp() {
   }
 
   async function getLocalKnowledgeMatches(refresh = false): Promise<CodeMatchItem[]> {
-    if (!state.enableLocalKnowledge) return [];
-    const dir = config.localKnowledgeDir.trim();
-    if (!dir) {
-      throw new Error("请先在「设置 → 知识库」中选择本地知识库目录");
-    }
+    if (enabledKnowledgeBaseIds.length === 0) return [];
     if (localKnowledgeMatch && !refresh) return localKnowledgeMatch.matches;
 
     const { title, requirement } = state;
     if (!requirement.trim()) return [];
+    const kbIds = [...enabledKnowledgeBaseIds];
+    const kbKey = `kb:${[...kbIds].sort().join(",")}`;
     const res = await fetch("/api/workflow/search-local-kb", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, requirement }),
+      body: JSON.stringify({ title, requirement, knowledgeBaseIds: kbIds }),
     });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || "本地知识库检索失败");
+    if (!res.ok) throw new Error(json.error || "知识库检索失败");
     const matches = json.matches as CodeMatchItem[];
     setState((prev) =>
-      prev.enableLocalKnowledge &&
+      (prev.enabledKnowledgeBaseIds ?? []).length > 0 &&
       prev.requirement === requirement &&
       prev.title.trim() === title.trim()
-        ? { ...prev, localKnowledgeMatchResult: { requirement, dir, matches, title: title.trim() } }
+        ? {
+            ...prev,
+            localKnowledgeMatchResult: {
+              requirement,
+              dir: kbKey,
+              matches,
+              title: title.trim(),
+            },
+          }
         : prev
     );
     return matches;
@@ -1457,7 +1485,7 @@ export function WorkbenchApp() {
     setNotice(null);
     try {
       const localKnowledgeContext =
-        enableLocalKnowledge && config.localKnowledgeDir.trim() && currentRequirement.trim()
+        enabledKnowledgeBaseIds.length > 0 && currentRequirement.trim()
           ? formatCodeContext(await getLocalKnowledgeMatches())
           : "";
       const res = await fetch("/api/workflow/prd", {
@@ -2352,6 +2380,9 @@ export function WorkbenchApp() {
                 onToggleMcp={handleToggleMcp}
                 onOpenMcpSettings={() => openSettings("mcp")}
                 onAnalyzeCode={() => void handleAnalyzeCode()}
+                knowledgeBases={config.knowledgeBases ?? []}
+                enabledKnowledgeBaseIds={enabledKnowledgeBaseIds}
+                onToggleKnowledgeBase={handleToggleKnowledgeBase}
                 enableLocalKnowledge={enableLocalKnowledge}
                 localKnowledgeDir={config.localKnowledgeDir}
                 localKnowledgeMatch={localKnowledgeMatch}
@@ -2647,6 +2678,10 @@ export function WorkbenchApp() {
         onSaveMcpServer={handleSaveMcpServer}
         onVerifyMcpServer={handleVerifyMcpServer}
         onDeleteMcpServer={handleDeleteMcpServer}
+        onKnowledgeBasesChange={(knowledgeBases) => {
+          setConfig((prev) => ({ ...prev, knowledgeBases }));
+          setState((prev) => ({ ...prev, localKnowledgeMatchResult: null }));
+        }}
         onSaveConfig={handleSaveConfig}
       />
 
@@ -2665,6 +2700,8 @@ export function WorkbenchApp() {
           }
         }}
       />
+
+      <AppUpdatePromptModal />
 
       {/* PRD History Modal */}
       <PrdHistoryModal

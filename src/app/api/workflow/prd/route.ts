@@ -133,11 +133,16 @@ export const POST = withApiLogging("workflow/prd", async (req: Request) => {
       "skills",
       "zh-prd-writing-standard"
     );
-    const [skillGuide, standardDoc] = await Promise.all([
-      readFile(join(prdSkillDir, "SKILL.md"), "utf-8").catch(() => ""),
-      readFile(join(prdSkillDir, "references", "需求文档编写规范.md"), "utf-8").catch(() => ""),
-    ]);
-    const standardSection = [skillGuide.trim(), standardDoc.trim()]
+    const standardDocs = await Promise.all(
+      [
+        "SKILL.md",
+        "references/writing-principles.md",
+        "references/prd-structure.md",
+        "references/review-checklist.md",
+      ].map((file) => readFile(join(prdSkillDir, file), "utf-8").catch(() => ""))
+    );
+    const standardSection = standardDocs
+      .map((doc) => doc.trim())
       .filter(Boolean)
       .join("\n\n---\n\n");
 

@@ -1,5 +1,6 @@
 import {
   execFile,
+  spawn,
   type ExecFileException,
   type ExecFileOptionsWithStringEncoding,
 } from "node:child_process";
@@ -165,6 +166,292 @@ export const AGENT_CLI_DEFINITIONS: readonly AgentCliDefinition[] = [
     supportsEffort: false,
     supportedEfforts: [],
   },
+  {
+    id: "claude",
+    name: "Claude Code",
+    description: "Anthropic 官方命令行代理",
+    binary: "claude",
+    commandPreview: "claude -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @anthropic-ai/claude-code",
+        loginCommand: "claude",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @anthropic-ai/claude-code",
+        loginCommand: "claude",
+      },
+    },
+    docsUrl: "https://docs.anthropic.com/en/docs/claude-code",
+    supportsEffort: true,
+    supportedEfforts: ["low", "medium", "high", "max"],
+  },
+  {
+    id: "gemini",
+    name: "Gemini CLI",
+    description: "Google Gemini 官方命令行代理",
+    binary: "gemini",
+    commandPreview: "gemini -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @google/gemini-cli",
+        loginCommand: "gemini",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @google/gemini-cli",
+        loginCommand: "gemini",
+      },
+    },
+    docsUrl: "https://github.com/google-gemini/gemini-cli",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "grok",
+    name: "Grok CLI",
+    description: "xAI Grok 命令行代理",
+    binary: "grok",
+    commandPreview: "grok --prompt",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://grok.com/product/build/install.sh | bash",
+        loginCommand: "grok login",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://grok.com/product/build/install.ps1 | iex",
+        loginCommand: "grok login",
+      },
+    },
+    docsUrl: "https://grok.com",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "minimax",
+    name: "MiniMax Code",
+    description: "MiniMax 官方命令行代理（mcode）",
+    binary: "mcode",
+    commandPreview: "mcode exec",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @minimax-ai/code",
+        loginCommand: "mcode",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @minimax-ai/code",
+        loginCommand: "mcode",
+      },
+    },
+    docsUrl: "https://github.com/MiniMax-AI/minimax-code",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek Harness",
+    description: "DeepSeek 官方代理启动器（dsh）",
+    binary: "dsh",
+    commandPreview: "dsh --profile headless",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @deepseek-ai/dsh",
+        loginCommand: "dsh",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @deepseek-ai/dsh",
+        loginCommand: "dsh",
+      },
+    },
+    docsUrl: "https://github.com/deepseek-ai/dsh",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "glm",
+    name: "GLM CLI",
+    description: "智谱 GLM 命令行代理",
+    binary: "glm",
+    commandPreview: "glm -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://raw.githubusercontent.com/xqsit94/glm/main/install.sh | bash",
+        loginCommand: "glm token set",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://raw.githubusercontent.com/xqsit94/glm/main/install.ps1 | iex",
+        loginCommand: "glm token set",
+      },
+    },
+    docsUrl: "https://bigmodel.cn",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "trae",
+    name: "Trae CLI",
+    description: "字节跳动 Trae 命令行代理（trae-cli）",
+    binary: "trae-cli",
+    commandPreview: "trae-cli run",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "uv tool install trae-agent",
+        loginCommand: "trae-cli --help",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "uv tool install trae-agent",
+        loginCommand: "trae-cli --help",
+      },
+    },
+    docsUrl: "https://github.com/bytedance/trae-agent",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "hermes",
+    name: "Hermes Agent",
+    description: "Nous Research 智能体命令行工具",
+    binary: "hermes",
+    commandPreview: "hermes chat -Q -q",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash",
+        loginCommand: "hermes setup",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex",
+        loginCommand: "hermes setup",
+      },
+    },
+    docsUrl: "https://github.com/NousResearch/hermes-agent",
+    supportsEffort: true,
+    supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+  },
+  {
+    id: "cursor",
+    name: "Cursor CLI",
+    description: "Cursor 官方命令行代理（cursor-agent）",
+    binary: "cursor-agent",
+    commandPreview: "cursor-agent -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl https://cursor.com/install -fsS | bash",
+        loginCommand: "cursor-agent login",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm 'https://cursor.com/install?win32=true' | iex",
+        loginCommand: "cursor-agent login",
+      },
+    },
+    docsUrl: "https://cursor.com/cli",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    description: "开源多模型命令行代理",
+    binary: "opencode",
+    commandPreview: "opencode run",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://opencode.ai/install | bash",
+        loginCommand: "opencode",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "npm install -g opencode-ai",
+        loginCommand: "opencode",
+      },
+    },
+    docsUrl: "https://opencode.ai",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "copilot",
+    name: "GitHub Copilot CLI",
+    description: "GitHub 官方独立命令行代理",
+    binary: "copilot",
+    commandPreview: "copilot -sp",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @github/copilot",
+        loginCommand: "copilot",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @github/copilot",
+        loginCommand: "copilot",
+      },
+    },
+    docsUrl: "https://github.com/features/copilot/cli",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "qwen",
+    name: "Qwen Code CLI",
+    description: "阿里通义千问官方命令行代理",
+    binary: "qwen",
+    commandPreview: "qwen -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "npm install -g @qwen-code/qwen-code@latest",
+        loginCommand: "qwen",
+      },
+      win: {
+        shellLabel: "Windows PowerShell / CMD",
+        installCommand: "npm install -g @qwen-code/qwen-code@latest",
+        loginCommand: "qwen",
+      },
+    },
+    docsUrl: "https://github.com/QwenLM/qwen-code",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
+  {
+    id: "kimi",
+    name: "Kimi Code CLI",
+    description: "月之暗面 Kimi 官方命令行代理",
+    binary: "kimi",
+    commandPreview: "kimi -p",
+    installGuides: {
+      mac: {
+        shellLabel: "macOS 终端",
+        installCommand: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+        loginCommand: "kimi",
+      },
+      win: {
+        shellLabel: "Windows PowerShell",
+        installCommand: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+        loginCommand: "kimi",
+      },
+    },
+    docsUrl: "https://github.com/MoonshotAI/kimi-cli",
+    supportsEffort: false,
+    supportedEfforts: [],
+  },
 ];
 
 const AGENT_MAP = new Map<AgentCliId, AgentCliDefinition>(
@@ -230,6 +517,7 @@ function getExtraSearchDirs(): string[] {
       path.join(home, ".qoder-cn", "bin"),
       path.join(home, ".qoder", "bin"),
       path.join(localAppData, "Programs"),
+      path.join(localAppData, "Programs", "Antigravity", "resources", "app", "bin"),
     ];
   }
   return [
@@ -663,4 +951,62 @@ export function isAgentInstalled(agentId: AgentCliId | "" | undefined): boolean 
   const def = getAgentDefinition(agentId);
   if (!def) return false;
   return Boolean(resolveAgentBinary(def.binary));
+}
+
+function escapeAppleScriptString(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function escapePosixSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * 唤起系统终端并自动执行指定代理的登录命令。
+ */
+export async function launchAgentTerminal(
+  agentId: AgentCliId
+): Promise<{ ok: boolean; command: string }> {
+  const def = getAgentDefinition(agentId);
+  if (!def) {
+    throw new Error("不支持的 AI 代理类型");
+  }
+
+  const platform = getCurrentAgentGuidePlatform();
+  const guide = def.installGuides[platform];
+  const command = guide.loginCommand;
+
+  if (process.platform === "win32") {
+    const extraPath = getExtraSearchDirs().join(";");
+    const psCommand = `$env:Path = "${extraPath};" + $env:Path; ${command}`;
+
+    const child = spawn(
+      process.env.ComSpec || "cmd.exe",
+      ["/c", "start", `"PM Work - ${def.name}"`, "powershell.exe", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", psCommand],
+      { detached: true, stdio: "ignore", env: buildAgentEnv() }
+    );
+    child.unref();
+    return { ok: true, command };
+  }
+
+  const extraPath = getExtraSearchDirs().join(":");
+  const shellLine = `export PATH=${escapePosixSingleQuote(extraPath)}:"$PATH"; ${command}`;
+  const appleScript = [
+    'tell application "Terminal"',
+    "  activate",
+    `  do script "${escapeAppleScriptString(shellLine)}"`,
+    "end tell",
+  ].join("\n");
+
+  await new Promise<void>((resolve, reject) => {
+    execFile("osascript", ["-e", appleScript], { timeout: 10_000 }, (err) => {
+      if (err) {
+        reject(new Error(`无法自动打开系统终端：${err.message}`));
+        return;
+      }
+      resolve();
+    });
+  });
+
+  return { ok: true, command };
 }

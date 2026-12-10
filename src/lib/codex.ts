@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -139,6 +139,155 @@ async function buildCommandForAgent(
         ...(effort ? ["--effort", effort] : []),
       ],
       stdinPrompt: JSON.stringify({ event: "user", message: { content: finalPrompt } }) + "\n",
+    };
+  }
+
+  if (agentId === "claude") {
+    return {
+      args: [
+        "-p",
+        ...(disableTools ? ["--tools", ""] : []),
+        ...noMcpArgs,
+        ...(model ? ["--model", model] : []),
+        ...(effort ? ["--effort", effort] : []),
+      ],
+      stdinPrompt: appendImagePathsToPrompt(prompt, images),
+    };
+  }
+
+  if (agentId === "gemini") {
+    const args = ["-p", "", ...(model ? ["-m", model] : [])];
+    let outDir: string | undefined;
+    if (disableTools) {
+      outDir = await mkdtemp(join(tmpdir(), "pm-workbench-gemini-"));
+      const policyPath = join(outDir, "no-tools.toml");
+      try {
+        await writeFile(policyPath, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
+      } catch (error) {
+        await rm(outDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+      args.push("--policy", policyPath);
+    }
+    return {
+      args,
+      stdinPrompt: appendImagePathsToPrompt(prompt, images),
+      outDir,
+    };
+  }
+
+  if (agentId === "grok") {
+    return {
+      args: [
+        "--prompt",
+        appendImagePathsToPrompt(prompt, images),
+        ...(model ? ["--model", model] : []),
+      ],
+    };
+  }
+
+  if (agentId === "minimax") {
+    return {
+      args: [
+        "exec",
+        ...(disableTools ? ["--mode", "lightweight"] : []),
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "deepseek") {
+    return {
+      args: [
+        "--profile",
+        "headless",
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "glm") {
+    return {
+      args: [
+        "-p",
+        ...(model ? ["--model", model] : []),
+      ],
+      stdinPrompt: appendImagePathsToPrompt(prompt, images),
+    };
+  }
+
+  if (agentId === "trae") {
+    return {
+      args: [
+        "run",
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "hermes") {
+    const imageArgs = images.flatMap((file) => ["--image", file]);
+    return {
+      args: [
+        "chat",
+        "-Q",
+        "--ignore-user-config",
+        "--ignore-rules",
+        ...(model ? ["-m", model] : []),
+        ...(effort ? ["--reasoning", effort] : []),
+        ...imageArgs,
+        "-q",
+        prompt,
+      ],
+    };
+  }
+
+  if (agentId === "cursor") {
+    return {
+      args: [
+        "-p",
+        ...(model ? ["--model", model] : []),
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "opencode") {
+    return {
+      args: [
+        "run",
+        ...(model ? ["-m", model] : []),
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "copilot") {
+    return {
+      args: [
+        "-sp",
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "qwen") {
+    return {
+      args: [
+        "-p",
+        ...(model ? ["-m", model] : []),
+        appendImagePathsToPrompt(prompt, images),
+      ],
+    };
+  }
+
+  if (agentId === "kimi") {
+    return {
+      args: [
+        "-p",
+        appendImagePathsToPrompt(prompt, images),
+        ...(model ? ["-m", model] : []),
+      ],
     };
   }
 

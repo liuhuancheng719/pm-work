@@ -2,11 +2,16 @@ import crypto from "node:crypto";
 import fs from "fs/promises";
 import path from "path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
-import { DEFAULT_HELPDESK_MCP_URL, DEFAULT_HELPDESK_STATUS_FILTER } from "@/types/workbench";
+import {
+  DEFAULT_HELPDESK_MCP_URL,
+  DEFAULT_HELPDESK_STATUS_FILTER,
+  LEGACY_LOCAL_KNOWLEDGE_BASE_ID,
+} from "@/types/workbench";
 import type {
   AgentCliId,
   AgentPreference,
   AgentReasoningEffort,
+  KnowledgeBaseItem,
   McpServerConfig,
   PublicMcpServerConfig,
   WorkbenchConfig,
@@ -18,6 +23,19 @@ const VALID_AGENT_IDS = new Set<AgentCliId>([
   "qodercli",
   "antigravity",
   "codebuddy",
+  "gemini",
+  "grok",
+  "minimax",
+  "deepseek",
+  "glm",
+  "trae",
+  "hermes",
+  "claude",
+  "cursor",
+  "opencode",
+  "copilot",
+  "qwen",
+  "kimi",
 ]);
 
 const VALID_EFFORTS = new Set<AgentReasoningEffort>([
@@ -163,6 +181,36 @@ export function toPublicHelpdeskConfig(config: WorkbenchConfig) {
   };
 }
 
+function normalizeKnowledgeBases(value: unknown): KnowledgeBaseItem[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: KnowledgeBaseItem[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim().slice(0, 80) : "";
+    const name = typeof rec.name === "string" ? rec.name.trim().slice(0, 80) : "";
+    const type = rec.type === "git" ? "git" : rec.type === "local" ? "local" : null;
+    const location = typeof rec.location === "string" ? rec.location.trim() : "";
+    if (!id || !name || !type || !location || seen.has(id)) continue;
+    seen.add(id);
+    const branch = typeof rec.branch === "string" ? rec.branch.trim().slice(0, 120) : "";
+    const lastSyncedAt =
+      typeof rec.lastSyncedAt === "string" ? rec.lastSyncedAt.trim() : "";
+    const syncError = typeof rec.syncError === "string" ? rec.syncError.trim().slice(0, 500) : "";
+    result.push({
+      id,
+      name,
+      type,
+      location,
+      ...(branch ? { branch } : {}),
+      ...(lastSyncedAt ? { lastSyncedAt } : {}),
+      ...(syncError ? { syncError } : {}),
+    });
+  }
+  return result;
+}
+
 function createDefaultConfig(): WorkbenchConfig {
   return {
     ...normalizeHelpdeskConfig({}),
@@ -173,6 +221,7 @@ function createDefaultConfig(): WorkbenchConfig {
     knowledgeSpaceId: "",
     knowledgeApiKey: "",
     knowledgeRepoCount: 0,
+    knowledgeBases: [],
     localKnowledgeDir: "",
     prdArchiveDir: "",
     selectedAgentId: "",
@@ -283,6 +332,19 @@ export async function readConfig(): Promise<WorkbenchConfig> {
         },
       ];
     }
+    const legacyLocalDir =
+      typeof record.localKnowledgeDir === "string" ? record.localKnowledgeDir.trim() : "";
+    let knowledgeBases = normalizeKnowledgeBases(record.knowledgeBases);
+    if (!knowledgeBases.length && legacyLocalDir) {
+      knowledgeBases = [
+        {
+          id: LEGACY_LOCAL_KNOWLEDGE_BASE_ID,
+          name: path.basename(legacyLocalDir) || "本地知识库",
+          type: "local",
+          location: legacyLocalDir,
+        },
+      ];
+    }
     return {
       ...normalizeHelpdeskConfig(record),
       recentCodeDirs: normalizeRecentCodeDirs(record.recentCodeDirs),
@@ -298,8 +360,11 @@ export async function readConfig(): Promise<WorkbenchConfig> {
         Number.isFinite(record.knowledgeRepoCount)
           ? Math.max(0, Math.floor(record.knowledgeRepoCount))
           : 0,
+      knowledgeBases,
       localKnowledgeDir:
-        typeof record.localKnowledgeDir === "string" ? record.localKnowledgeDir.trim() : "",
+        legacyLocalDir ||
+        knowledgeBases.find((kb) => kb.type === "local")?.location ||
+        "",
       prdArchiveDir:
         typeof record.prdArchiveDir === "string" ? record.prdArchiveDir.trim() : "",
       selectedAgentId: normalizeSelectedAgentId(record.selectedAgentId),
@@ -311,6 +376,8 @@ export async function readConfig(): Promise<WorkbenchConfig> {
 }
 
 export async function writeConfig(config: WorkbenchConfig): Promise<void> {
+  const knowledgeBases = normalizeKnowledgeBases(config.knowledgeBases);
+  const firstLocalKb = knowledgeBases.find((kb) => kb.type === "local")?.location || "";
   const sanitized: WorkbenchConfig = {
     ...normalizeHelpdeskConfig(config),
     recentCodeDirs: normalizeRecentCodeDirs(config.recentCodeDirs),
@@ -328,8 +395,10 @@ export async function writeConfig(config: WorkbenchConfig): Promise<void> {
       Number.isFinite(config.knowledgeRepoCount)
         ? Math.max(0, Math.floor(config.knowledgeRepoCount))
         : 0,
+    knowledgeBases,
     localKnowledgeDir:
-      typeof config.localKnowledgeDir === "string" ? config.localKnowledgeDir.trim() : "",
+      firstLocalKb ||
+      (typeof config.localKnowledgeDir === "string" ? config.localKnowledgeDir.trim() : ""),
     prdArchiveDir:
       typeof config.prdArchiveDir === "string" ? config.prdArchiveDir.trim() : "",
     selectedAgentId: normalizeSelectedAgentId(config.selectedAgentId),
