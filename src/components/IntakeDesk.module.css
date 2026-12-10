@@ -1,7 +1,7 @@
 .desk {
   --line: rgba(24, 24, 27, .12);
   --muted: #656570;
-  --grid: minmax(215px, 1fr) minmax(208px, .94fr) minmax(244px, 1.08fr) minmax(215px, 1fr);
+  --grid: minmax(240px, 1fr) minmax(240px, 1fr) minmax(260px, 1.05fr);
   position: relative;
   isolation: isolate;
   display: flex;
@@ -55,7 +55,7 @@
 .notice { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px; background: #f1f5f9; font-size: 12px; z-index: 4; }
 .notice button { padding: 4px; }
 .viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: radial-gradient(#d4d4d8 1px, transparent 1px) 0 0/22px 22px, #f7f7f8; }
-.canvas { min-width: 1180px; padding: 0 22px 42px; display: grid; gap: 16px; }
+.canvas { min-width: 900px; padding: 0 22px 42px; display: grid; gap: 16px; }
 .columns, .lane { display: grid; grid-template-columns: var(--grid); gap: 40px; align-items: start; padding-inline: 15px; }
 .columns {
   position: sticky;
@@ -100,6 +100,17 @@
 .card { position: relative; min-width: 0; border: 1px solid var(--line); border-radius: 15px; background: rgba(255,255,255,.94); box-shadow: 0 2px 10px #18181b0a; }
 .card:hover { border-color: #a1a1aa; }
 .card.pending { border-style: dashed; background: rgba(255,255,255,.75); }
+.card.dormant {
+  border-style: dashed;
+  border-color: rgba(24, 24, 27, 0.1);
+  background: #f4f4f5;
+  color: #a1a1aa;
+  box-shadow: none;
+}
+.card.dormant .tag { border-color: rgba(24, 24, 27, 0.06); color: #a1a1aa; }
+.card.dormant .tag small { background: #e4e4e7; color: #71717a; border-color: transparent; }
+.card.dormant .summary { color: #a1a1aa; }
+.card.dormant .cardFace:disabled { cursor: not-allowed; opacity: 1; }
 .desk .cardFace { position: relative; z-index: 1; display: grid; gap: 6px; width: 100%; padding: 12px 14px; border: 0; border-radius: inherit; color: inherit; background: transparent; text-align: start; }
 .tag { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-bottom: 7px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .tag small { color: #52525b; font-weight: 500; }
@@ -144,12 +155,14 @@
 .quick button:nth-child(3) { color: #047857; background: #ecfdf5; }
 .empty { text-align: center; padding: 72px 20px; color: var(--muted); }
 .drawer {
-  position: absolute; z-index: 3; top: 60px; right: 0; bottom: 0; width: min(480px, 96%);
+  position: absolute; z-index: 10; top: 0; right: 0; bottom: 0; width: min(480px, 96%);
   display: flex; flex-direction: column; background: #fff; border-left: 1px solid var(--line);
   box-shadow: -8px 0 28px #18181b14; animation: slide .18s ease-out;
 }
 @keyframes slide { from { transform: translateX(100%); } }
 .drawer header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 13px 18px; border-bottom: 1px solid var(--line); }
+.drawerActions { display: flex; align-items: center; gap: 6px; }
+.collapseBtn { display: inline-flex; align-items: center; gap: 4px; }
 .drawer h2 { font-size: 16px; font-weight: 650; }
 .drawer small, .drawer dt, .timeline time { color: var(--muted); font-size: 11px; }
 .body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 18px 24px; overflow-wrap: anywhere; }
@@ -175,10 +188,11 @@
 .body input, .body textarea { display: block; width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: #fff; font-weight: 400; }
 .body textarea { margin-top: 6px; min-height: 52px; resize: vertical; }
 .body textarea:disabled { background: #fafafa; }
-.titleField { justify-content: space-between; margin-top: 20px; }
-.footer { padding: 12px 18px; border-top: 1px solid var(--line); background: #fafafa; }
+.titleField { justify-content: space-between; margin-top: 10px; }
+.workInfoGroup { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.workInfoGroup h3 { margin-bottom: 6px; font-size: 14px; }
+.footer { display: grid; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: #fafafa; }
 .footer > button { width: 100%; }
-.footer > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .desk .primary, .desk .go { color: white; background: #18181b; }
 .desk .go { background: #047857; }
 @media (max-width: 720px) {

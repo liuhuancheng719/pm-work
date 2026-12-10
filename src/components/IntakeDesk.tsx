@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { CheckCircle2, Clock3, Layers, PauseCircle, Plus, RefreshCw, Search, Settings2, X, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronsRight, Clock3, Layers, PauseCircle, Plus, RefreshCw, Search, Settings2, X, XCircle } from "lucide-react";
 import type { SettingsTab } from "@/components/SettingsModal";
-import type { ClarificationAnswer, IntakePoolData, IntakePoolStatus, IntakeTicket, RequirementPoolMeta } from "@/types/workbench";
+import type { IntakePoolData, IntakePoolStatus, IntakeTicket, RequirementPoolMeta } from "@/types/workbench";
 import styles from "./IntakeDesk.module.css";
 
 export interface IntakeDeskProps {
@@ -23,11 +23,11 @@ const filterIcons: Record<Filter, ComponentType<{ className?: string }>> = {
   rejected: XCircle,
   all: Layers,
 };
-const stages = ["需求来源", "代码助手匹配分析", "AI 多轮澄清", "流向工作台"];
+const stages = ["需求来源", "代码助手匹配分析", "流向工作台"];
 type Filter = keyof typeof filters;
-type Stage = 1 | 2 | 3 | 4;
-type Selection = { id: string; stage: Stage | null; round: number };
-type Draft = Partial<Pick<IntakeTicket, "clarification" | "workbench_title" | "pm_note">>;
+type Stage = 1 | 2 | 3;
+type Selection = { id: string; stage: Stage | null };
+type Draft = Partial<Pick<IntakeTicket, "workbench_title" | "pm_note">>;
 type Reply = { pool: IntakePoolData; ticket?: IntakeTicket; poolMeta?: RequirementPoolMeta; added?: number };
 const cx = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" ");
 
@@ -175,24 +175,15 @@ function LiquidFilterBar({
   );
 }
 
-function Clock({ start }: { start: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [start]);
-  return <>{Math.max(0, Math.floor((now - start) / 1000))} 秒</>;
-}
-
 type Port = "left" | "right" | "top" | "bottom";
 type BadgeTone = "default" | "green" | "amber" | "purple" | "blue";
-function Card({ name, title, tag, badge, badgeTone = "default", summary, ports, selected, pending, thinking, onOpen, children }: {
+function Card({ name, title, tag, badge, badgeTone = "default", summary, ports, selected, pending, dormant, thinking, disabled, onOpen, children }: {
   name: string; title: string; tag: string; badge?: ReactNode; badgeTone?: BadgeTone; summary?: string; ports: Port[];
-  selected?: boolean; pending?: boolean; thinking?: boolean; onOpen: () => void; children?: ReactNode;
+  selected?: boolean; pending?: boolean; dormant?: boolean; thinking?: boolean; disabled?: boolean; onOpen: () => void; children?: ReactNode;
 }) {
-  return <article className={cx(styles.card, selected && styles.selectedCard, pending && styles.pending, thinking && styles.thinking)}>
+  return <article className={cx(styles.card, selected && styles.selectedCard, pending && styles.pending, dormant && !selected && styles.dormant, thinking && styles.thinking)}>
     {ports.map(port => <i key={port} data-port={name + "-" + port} className={cx(styles.port, styles[port])} />)}
-    <button type="button" className={styles.cardFace} onClick={onOpen} aria-pressed={!!selected}>
+    <button type="button" className={styles.cardFace} disabled={disabled} onClick={onOpen} aria-pressed={!!selected}>
       <span className={styles.tag}>{tag}{badge && <small className={badgeTone !== "default" ? styles["badge_" + badgeTone] : undefined}>{badge}</small>}</span>
       <strong>{title}</strong>{summary && <span className={styles.summary}>{summary}</span>}
     </button>
@@ -200,16 +191,14 @@ function Card({ name, title, tag, badge, badgeTone = "default", summary, ports, 
   </article>;
 }
 
-function Lane({ ticket: t, selection, start, busy, onSelect, onLife }: {
-  ticket: IntakeTicket; selection: Selection | null; start?: number; busy: boolean;
-  onSelect: (stage: Stage | null, round?: number) => void; onLife: (status: IntakePoolStatus) => void;
+function Lane({ ticket: t, selection, onSelect, onLife }: {
+  ticket: IntakeTicket; selection: Selection | null;
+  onSelect: (stage: Stage | null) => void; onLife: (status: IntakePoolStatus) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [paths, setPaths] = useState<string[]>([]);
-  const rounds = t.clarification.rounds;
-  const count = Math.max(1, rounds.length + (start ? 1 : 0));
   const selected = selection?.id === t.id;
-  const active = (stage: Stage, round = 0) => selected && selection.stage === stage && (stage !== 3 || selection.round === round);
+  const active = (stage: Stage) => selected && selection.stage === stage;
 
   useEffect(() => {
     const lane = ref.current;
@@ -224,17 +213,14 @@ function Lane({ ticket: t, selection, start, busy, onSelect, onLife }: {
         points.set(el.dataset.port!, { x: rect.left + rect.width / 2 - origin.left, y: rect.top + rect.height / 2 - origin.top });
       }
       const edges: string[] = [];
-      function link(from: string, to: string, vertical = false) {
+      function link(from: string, to: string) {
         const a = points.get(from), b = points.get(to);
         if (!a || !b) return;
-        const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
-        const controls = vertical ? `${a.x} ${y}, ${b.x} ${y}` : `${x} ${a.y}, ${x} ${b.y}`;
-        edges.push(`M ${a.x} ${a.y} C ${controls}, ${b.x} ${b.y}`);
+        const x = (a.x + b.x) / 2;
+        edges.push(`M ${a.x} ${a.y} C ${x} ${a.y}, ${x} ${b.y}, ${b.x} ${b.y}`);
       }
       link("source-right", "code-left");
-      link("code-right", "r0-left");
-      for (let i = 1; i < count; i++) link(`r${i - 1}-bottom`, `r${i}-top`, true);
-      link(`r${count - 1}-right`, "work-left");
+      link("code-right", "work-left");
       setPaths(edges);
     }
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
@@ -244,7 +230,7 @@ function Lane({ ticket: t, selection, start, busy, onSelect, onLife }: {
     schedule();
     window.addEventListener("resize", schedule);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener("resize", schedule); };
-  }, [count]);
+  }, []);
 
   const isHelpdesk = t.source_type === "helpdesk";
   const isManual = !isHelpdesk && (t.source_label === "手动创建" || t.helpdesk_status === "手动创建");
@@ -255,38 +241,27 @@ function Lane({ ticket: t, selection, start, busy, onSelect, onLife }: {
   return <div ref={ref} className={cx(styles.lane, selected && styles.selectedLane)}
     onClick={e => { if (!(e.target as Element).closest("button")) onSelect(null); }}>
     <svg className={styles.edges} aria-hidden="true">{paths.map((d, i) => <g key={i}>
-      <path d={d} className={selected || start ? styles.edgeActive : undefined} />
-      {(selected || start) && <path d={d} className={styles.flow} />}
+      <path d={d} className={selected ? styles.edgeActive : undefined} />
+      {selected && <path d={d} className={styles.flow} />}
     </g>)}</svg>
     <Card name="source" tag={sourceTag} badge={sourceBadge} badgeTone={sourceTone}
       title={`#${t.id} · ${t.title}`} summary={isHelpdesk ? (t.module || t.product) : undefined}
       selected={active(1)} ports={["right"]} onOpen={() => onSelect(1)}>
       <div className={styles.quick}>
         {bucket(t.pool_status) === "active" ? <>
-          <button disabled={busy} onClick={() => onLife("suspended")}>挂起</button>
-          <button disabled={busy} onClick={() => onLife("rejected")}>拒绝</button>
-          <button disabled={busy} onClick={() => onLife("completed")}>完结</button>
-        </> : <><small>{filters[bucket(t.pool_status)]}</small><button disabled={busy}
+          <button onClick={() => onLife("suspended")}>挂起</button>
+          <button onClick={() => onLife("rejected")}>拒绝</button>
+          <button onClick={() => onLife("completed")}>完结</button>
+        </> : <><small>{filters[bucket(t.pool_status)]}</small><button
           onClick={() => onLife(t.clarification.complete ? "clarified" : "clarifying")}>恢复处理</button></>}
       </div>
     </Card>
     <Card name="code" tag="② 代码助手" badge={t.code_checked ? "已核查" : "待匹配"} badgeTone={t.code_checked ? "green" : "default"}
       title="代码现状匹配分析" summary={t.code_checked ? `${t.code_findings.length} 条匹配明细` : "查看代码库匹配情况"}
       ports={["left", "right"]} selected={active(2)} onOpen={() => onSelect(2)} />
-    <div className={styles.stack}>{Array.from({ length: count }, (_, index) => {
-      const round = rounds[index], thinking = !!start && index === rounds.length;
-      const roundDone = !thinking && (t.clarification.complete || index < rounds.length - 1);
-      const ports: Port[] = [index === 0 ? "left" : "top", index === count - 1 ? "right" : "bottom"];
-      return <Card key={index} name={"r" + index} ports={ports} selected={active(3, index)} thinking={thinking}
-        pending={!round && !thinking} tag={`③ 第 ${index + 1} 轮`}
-        title={thinking ? "AI 正在生成追问…" : round ? `已答 ${round.filter(q => q.answer || q.skipped).length}/${round.length} 题` : t.clarification.complete ? "澄清已完成" : "发起第 1 轮 AI 澄清"}
-        badge={thinking ? <Clock start={start!} /> : roundDone ? "已完成" : "待澄清"}
-        badgeTone={roundDone ? "green" : "default"}
-        summary={round?.[0]?.answer || round?.[0]?.question} onOpen={() => onSelect(3, index)} />;
-    })}</div>
-    <Card name="work" tag="④ 工作台" badge={t.pm_work_id ? "已流转" : "待流转"} badgeTone={t.pm_work_id ? "green" : "default"}
-      title={t.pm_work_id ? t.workbench_title : "待流向工作台"} summary={t.pm_work_id || "补充需求标题后可流转"}
-      ports={["left"]} pending={!t.pm_work_id} selected={active(4)} onOpen={() => onSelect(4)} />
+    <Card name="work" tag="③ 工作台" badge={t.pm_work_id ? "已流转" : "待确认"} badgeTone={t.pm_work_id ? "green" : "blue"}
+      title={t.pm_work_id ? t.workbench_title : "待确认流向工作台"} summary={t.pm_work_id || "填写标题和拍板说明后流向需求池"}
+      ports={["left"]} pending={!t.pm_work_id} selected={active(3)} onOpen={() => onSelect(3)} />
   </div>;
 }
 
@@ -312,11 +287,11 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
   const [filter, setFilter] = useState<Filter>("active");
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<Selection | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState("");
-  const [thinking, setThinking] = useState<{ id: string; start: number } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newContent, setNewContent] = useState("");
@@ -368,25 +343,25 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     }
     if (poolReady) onActiveCountChange?.(counts.active);
   }, [helpdeskConfigured, poolReady, counts.active, onActiveCountChange]);
-  const close = useCallback(() => setSel(prev => prev && { ...prev, stage: null }), []);
+  const close = useCallback(() => {
+    setDrawerOpen(false);
+    setSel(prev => prev && { ...prev, stage: null });
+  }, []);
+  const collapse = useCallback(() => setDrawerOpen(false), []);
   useEffect(() => {
-    if (!active || !sel?.stage) return;
+    if (!active || !sel?.stage || !drawerOpen) return;
     const escape = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) close(); };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [active, sel?.stage, close]);
+  }, [active, sel?.stage, drawerOpen, close]);
 
   const query = search.trim().toLowerCase();
   const visible = tickets.filter(t => (filter === "all" || bucket(t.pool_status) === filter) &&
     [t.id, t.title, t.workbench_title].some(v => v.toLowerCase().includes(query)));
   const ticket = tickets.find(t => sel?.id === t.id);
   const draft = ticket && drafts[ticket.id];
-  const clarification = draft?.clarification ?? ticket?.clarification;
   const title = draft?.workbench_title ?? ticket?.workbench_title ?? "";
   const note = draft?.pm_note ?? ticket?.pm_note ?? "";
-  const thinkingHere = thinking && thinking.id === ticket?.id ? thinking.start : null;
-  const roundIndex = Math.min(sel?.round ?? 0, Math.max(0, (clarification?.rounds.length ?? 0) - 1));
-  const editable = !busy && !clarification?.complete && roundIndex === (clarification?.rounds.length ?? 0) - 1;
 
   function changeDraft(id: string, patch: Draft) {
     const next = { ...draftsRef.current, [id]: { ...draftsRef.current[id], ...patch } };
@@ -398,9 +373,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     const save = queue.current.then(async () => {
       const pending = draftsRef.current[id];
       if (!pending || !Object.keys(pending).length) return;
-      const { clarification, ...fields } = pending;
-      if (clarification) applyMutation((await post("ticket/clarify-save", { id, clarification })).pool);
-      if (Object.keys(fields).length) applyMutation((await post("ticket/update", { id, ...fields })).pool);
+      applyMutation((await post("ticket/update", { id, ...pending })).pool);
       if (pending === draftsRef.current[id]) {
         const next = { ...draftsRef.current };
         delete next[id]; draftsRef.current = next; setDrafts(next);
@@ -412,13 +385,6 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
   function commit(id: string) {
     setSaving(n => n + 1);
     void saveDraft(id).catch(inform).finally(() => setSaving(n => n - 1));
-  }
-  function editQuestion(index: number, patch: Partial<ClarificationAnswer>, persist: boolean) {
-    if (!ticket || !clarification) return;
-    const rounds = clarification.rounds.map((r, ri) => ri !== roundIndex ? r :
-      r.map((q, qi) => qi === index ? { ...q, ...patch } : q));
-    changeDraft(ticket.id, { clarification: { ...clarification, rounds } });
-    if (persist) commit(ticket.id);
   }
   async function act(label: string, fn: () => Promise<void>) {
     if (acting.current) return;
@@ -448,7 +414,8 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
         setNewTitle("");
         setNewContent("");
         if (data.ticket) {
-          setSel({ id: data.ticket.id, stage: 1, round: 0 });
+          setSel({ id: data.ticket.id, stage: 1 });
+          setDrawerOpen(true);
           setMessage(`已创建工单 #${data.ticket.id}`);
         }
       } catch (err) {
@@ -477,8 +444,11 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
       setSel(prev => prev?.id === id ? null : prev);
     });
   }
-  function jump(stage: Stage, round = 0) {
-    if (ticket) setSel({ id: ticket.id, stage, round });
+  function jump(stage: Stage) {
+    if (ticket) {
+      setSel({ id: ticket.id, stage });
+      setDrawerOpen(true);
+    }
   }
   function codeCheck() {
     if (!ticket) return;
@@ -487,29 +457,15 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
       setMessage("代码核查已完成");
     });
   }
-  function nextRound() {
-    if (!ticket) return;
-    const id = ticket.id;
-    void act("clarify", async () => {
-      await saveDraft(id);
-      setThinking({ id, start: Date.now() });
-      try {
-        const data = await post("ticket/clarify-next", { id });
-        applyMutation(data.pool);
-        const round = Math.max(0, (data.ticket?.clarification.rounds.length ?? 0) - 1);
-        setSel(prev => prev?.id === id && prev.stage === 3 ? { ...prev, round } : prev);
-      } finally { setThinking(null); }
-    });
-  }
-  function push(open: boolean) {
-    if (!ticket || !title.trim()) return;
+  function push() {
+    if (!ticket || !title.trim() || !note.trim()) return;
     void act("push", async () => {
       await saveDraft(ticket.id);
-      const data = await post("ticket/push-to-workbench", { id: ticket.id, workbench_title: title.trim(), pm_note: note });
+      const data = await post("ticket/push-to-workbench", { id: ticket.id, workbench_title: title.trim(), pm_note: note.trim() });
       applyMutation(data.pool);
-      setSel(prev => prev?.id === ticket.id ? { ...prev, stage: 4 } : prev);
-      setMessage("已流向工作台"); await onPoolMutated?.();
-      if (open && data.poolMeta) await onOpenInWorkbench(data.poolMeta.id);
+      setSel(prev => prev?.id === ticket.id ? { ...prev, stage: 3 } : prev);
+      setDrawerOpen(true);
+      setMessage("已流向工作台需求池"); await onPoolMutated?.();
     });
   }
 
@@ -528,7 +484,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
         </div>
         <h2 className="text-base font-semibold text-[#18181b]">请先配置 Helpdesk</h2>
         <p className="mt-2 max-w-md text-xs leading-relaxed text-[#71717a]">
-          接单台用于同步 Helpdesk 需求工单、进行代码核查与 AI 多轮澄清，并流向工作台推进。请先在设置中填写你的姓名和 Helpdesk API Key。
+          接单台流程为「需求来源 → 代码助手匹配分析 → 流向工作台」。请先在设置中填写你的姓名和 Helpdesk API Key。
         </p>
         <button
           type="button"
@@ -597,63 +553,49 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     <div className={styles.viewport}>
       {visible.length ? <div className={styles.canvas}>
         <div className={styles.columns}>{stages.map((name, i) => <div key={name}><b>{i + 1}</b>{name}</div>)}</div>
-        {visible.map(t => <Lane key={t.id} ticket={t} selection={sel} busy={!!busy}
-          start={thinking?.id === t.id ? thinking.start : undefined}
-          onSelect={(stage, round = 0) => setSel({ id: t.id, stage, round })} onLife={status => lifecycle(t.id, status)} />)}
+        {visible.map(t => <Lane key={t.id} ticket={t} selection={sel}
+          onSelect={stage => { setSel(stage ? { id: t.id, stage } : null); setDrawerOpen(!!stage); }}
+          onLife={status => lifecycle(t.id, status)} />)}
       </div> : <div className={styles.empty}>{loadError ? <button onClick={() => setLoadAttempt(n => n + 1)}>重新加载工单</button>
         : !pool ? "正在读取工单…" : query ? "没有匹配的工单" : "当前状态下暂无工单"}</div>}
     </div>
-    {ticket && sel?.stage && clarification && <aside className={styles.drawer} role="dialog" aria-label={stages[sel.stage - 1]}>
+    {ticket && sel?.stage && drawerOpen && <aside className={styles.drawer} role="dialog" aria-label={stages[sel.stage - 1]}>
       <header><div><small>#{ticket.id}</small><h2>{stages[sel.stage - 1]}</h2></div>
-        <button aria-label="关闭详情" onClick={close}><X size={18} /></button></header>
+        <div className={styles.drawerActions}>
+          <button type="button" className={styles.collapseBtn} aria-label="收起抽屉" onClick={collapse}><ChevronsRight size={15} /><span>收起</span></button>
+          <button type="button" aria-label="关闭详情" onClick={close}><X size={18} /></button>
+        </div>
+      </header>
       <div className={styles.body} key={ticket.id + "-" + sel.stage}>
         {(ticket.pool_status === "suspended" || ticket.pool_status === "rejected") && ticket.status_reason &&
           <p className={styles.reason}>{filters[bucket(ticket.pool_status)]} · {ticket.status_reason}</p>}
-        {sel.stage === 1 && <><SourceDetails ticket={ticket} />
-          <button onClick={() => jump(2)}>查看二级 · 代码助手匹配 →</button></>}
+        {sel.stage === 1 && <SourceDetails ticket={ticket} />}
         {sel.stage === 2 && <>
           <h3>{ticket.title}</h3><details className={styles.box}><summary>
             {ticket.code_checked ? "已完成代码核查" : "待匹配代码库"} · {ticket.code_findings.length} 条明细
           </summary>{ticket.code_findings.length ? <ul>{ticket.code_findings.map((f, i) => <li key={i}>{f}</li>)}</ul> : <p>暂无代码匹配明细</p>}</details>
-          <div className={styles.actions}><button disabled={!!busy} onClick={codeCheck}>{busy === "code" ? "匹配中…" : "重新匹配代码库"}</button>
-            <button onClick={() => jump(3, Math.max(0, clarification.rounds.length - 1))}>进入三级 · AI 多轮澄清 →</button></div>
+          <div className={styles.actions}>
+            {!ticket.code_checked && <button disabled={!!busy} onClick={codeCheck}>{busy === "code" ? "分析中…" : "开始代码分析"}</button>}
+            <button className={styles.primary} onClick={() => jump(3)}>前往流向工作台 →</button>
+          </div>
         </>}
-        {sel.stage === 3 && <>
-          {clarification.complete && <p className={styles.success}>已完成全部 {clarification.rounds.length} 轮澄清</p>}
-          {clarification.rounds.length > 0 ? <>
-            <nav className={styles.roundNav} aria-label="选择澄清轮次">{clarification.rounds.map((_, i) =>
-              <button key={i} aria-pressed={i === roundIndex} onClick={() => jump(3, i)}>第 {i + 1} 轮</button>)}</nav>
-            {clarification.rounds[roundIndex].map((q, i) => <section key={roundIndex + ":" + i} className={styles.question}>
-              <h4>{i + 1}. {q.question}</h4><div className={styles.choices}>{q.options?.map((opt, j) =>
-                <button key={j} disabled={!editable} aria-pressed={!q.skipped && opt === q.answer}
-                  onClick={() => editQuestion(i, { answer: opt, skipped: false }, true)}>{opt}</button>)}</div>
-              <textarea aria-label={`第 ${i + 1} 题自定义回答`} placeholder="输入补充回答" value={q.answer}
-                disabled={!editable || q.skipped} onChange={e => editQuestion(i, { answer: e.target.value }, false)}
-                onBlur={() => commit(ticket.id)} />
-              <button aria-pressed={!!q.skipped} disabled={!editable}
-                onClick={() => editQuestion(i, { skipped: !q.skipped }, true)}>{q.skipped ? "已跳过（按默认）" : "跳过（按默认）"}</button>
-            </section>)}
-          </> : !clarification.complete && <p className={styles.box}>尚未发起澄清。可发起第 1 轮，也可直接填写标题流向工作台。</p>}
+        {sel.stage === 3 && (ticket.pm_work_id ? <>
+          <p className={styles.success}>已流向工作台</p><h3>{ticket.workbench_title}</h3>
+          <dl><dt>工作台需求池 ID</dt><dd>{ticket.pm_work_id}</dd></dl>
+          <button className={styles.primary} disabled={!!busy} onClick={() => void act("open", async () => { await onOpenInWorkbench(ticket.pm_work_id!); })}>从工作台打开 →</button>
+        </> : <>
+          <h3>补全工作台信息</h3>
           <div className={styles.titleField}><label htmlFor="intake-work-title">工作台需求标题（必填）</label>
             <button disabled={!!busy} onClick={() => { changeDraft(ticket.id, { workbench_title: ticket.title }); commit(ticket.id); }}>填入原标题</button></div>
           <input id="intake-work-title" required disabled={!!busy} value={title} onChange={e => changeDraft(ticket.id, { workbench_title: e.target.value })} onBlur={() => commit(ticket.id)} />
-          <label>拍板补充说明（选填）<textarea value={note} disabled={!!busy}
+          <label>拍板补充说明（必填）<textarea required value={note} disabled={!!busy}
             onChange={e => changeDraft(ticket.id, { pm_note: e.target.value })} onBlur={() => commit(ticket.id)} /></label>
+          <div className={styles.actions}>
+            <button className={styles.primary} disabled={!!busy || !title.trim() || !note.trim()} onClick={push}>确认流向工作台</button>
+          </div>
           {saving > 0 && <small role="status">正在保存…</small>}
-        </>}
-        {sel.stage === 4 && (ticket.pm_work_id ? <>
-          <p className={styles.success}>已流向工作台</p><h3>{ticket.workbench_title}</h3>
-          <dl><dt>工作台需求池 ID</dt><dd>{ticket.pm_work_id}</dd><dt>澄清记录</dt><dd>{clarification.rounds.length} 轮</dd></dl>
-          <button className={styles.primary} disabled={!!busy} onClick={() => void act("open", async () => { await onOpenInWorkbench(ticket.pm_work_id!); })}>在工作台中打开推进 →</button>
-        </> : <><p className={styles.box}>请先填写工作台需求标题。</p><button onClick={() => jump(3, Math.max(0, clarification.rounds.length - 1))}>返回三级补充标题 →</button></>)}
+        </>)}
       </div>
-      {sel.stage === 3 && <footer className={styles.footer}>
-        <button className={styles.primary} disabled={!!busy} onClick={clarification.complete ? () => {
-          changeDraft(ticket.id, { clarification: { ...clarification, complete: false } }); commit(ticket.id);
-        } : nextRound}>{thinkingHere ? <>AI 思考中 · <Clock start={thinkingHere} /></> : clarification.complete ? "继续追问" : `AI 澄清（继续第 ${clarification.rounds.length + 1} 轮）`}</button>
-        <div><button disabled={!!busy || !title.trim()} onClick={() => push(false)}>流向工作台</button>
-          <button className={styles.go} disabled={!!busy || !title.trim()} onClick={() => push(true)}>流向并立即打开 →</button></div>
-      </footer>}
     </aside>}
     </section>
 

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { after } from "next/server";
 import { parseClarificationQuestions } from "@/lib/clarification-questions";
 import { generateWithAgent } from "@/lib/codex";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
@@ -102,11 +103,11 @@ function findTicket(pool: IntakePoolData, id: unknown) {
   return ticket;
 }
 
-export function submitExternalDemand(args: Fields, clarification?: Clarification) {
+export async function submitExternalDemand(args: Fields, clarification?: Clarification) {
   const title = string(args.title);
   const content = string(args.content);
   if (!title || !content) throw new IntakeError("需求标题和内容不能为空");
-  return writeIntakePool(pool => {
+  const created = await writeIntakePool(pool => {
     const last = pool.tickets.reduce((max, t) => {
       const match = /^EXT-(\d+)$/.exec(t.id);
       return match ? Math.max(max, Number(match[1])) : max;
@@ -123,6 +124,11 @@ export function submitExternalDemand(args: Fields, clarification?: Clarification
     pool.tickets.unshift(ticket);
     return { ticket };
   });
+  try {
+    return await runIntakeCodeCheck(created.ticket.id);
+  } catch {
+    return created;
+  }
 }
 
 function localDate(date: Date) {
@@ -235,7 +241,8 @@ export async function syncFromHelpdesk({ ids, days = 30 }: Fields = {}) {
       (string(row.cloudModuleName) + string(row.cloudProductName)).includes(cfg.helpdeskModuleFilter || "") &&
       ownerMatched;
   });
-  return writeIntakePool(pool => {
+  const addedIds: string[] = [];
+  const res = await writeIntakePool(pool => {
     const byId = new Map(pool.tickets.map(t => [t.id, t]));
     let added = 0;
     for (const row of matched) {
@@ -256,10 +263,23 @@ export async function syncFromHelpdesk({ ids, days = 30 }: Fields = {}) {
       };
       byId.set(id, ticket);
       pool.tickets.unshift(ticket);
+      addedIds.push(id);
       added++;
     }
     return { fetched: records.length, matched: matched.length, added };
   });
+  if (addedIds.length) {
+    after(async () => {
+      for (const id of addedIds) {
+        try {
+          await runIntakeCodeCheck(id);
+        } catch {
+          // Keep the synced ticket available for a manual code check.
+        }
+      }
+    });
+  }
+  return res;
 }
 
 export function updateIntakeTicket(body: Fields) {
@@ -361,7 +381,9 @@ export function pushIntakeTicketToWorkbench(body: Fields) {
     const ticket = findTicket(pool, body.id);
     const title = string(body.workbench_title ?? ticket.workbench_title);
     if (!title) throw new IntakeError("请先填写工作台需求标题");
-    if (body.pm_note !== undefined) ticket.pm_note = string(body.pm_note);
+    const pmNote = string(body.pm_note ?? ticket.pm_note);
+    if (!pmNote) throw new IntakeError("请先填写拍板补充说明");
+    ticket.pm_note = pmNote;
     const requirement = [
       `来源：${ticket.source_label}（编号 ${ticket.id}）｜ 模块：${ticket.module || ticket.product || "-"}`,
       `原始标题：${ticket.title}`,
