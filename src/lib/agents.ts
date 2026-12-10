@@ -584,6 +584,126 @@ function quoteBatchArgument(arg: string): string {
   return `"${quoted.replace(/%/g, "%%cd:~,%")}"`;
 }
 
+export interface SpawnAgentResult {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  killed: boolean;
+  timedOut: boolean;
+  error?: NodeJS.ErrnoException;
+}
+
+export interface SpawnAgentOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeout?: number;
+  maxBuffer?: number;
+  stdinPrompt?: string;
+  onStdoutChunk?: (chunk: string, totalStdout: string) => void;
+  onStderrChunk?: (chunk: string, totalStderr: string) => void;
+}
+
+/**
+ * Spawn an AI agent CLI process and stream stdout/stderr chunks as they arrive.
+ */
+export function spawnAgentFile(
+  executablePath: string,
+  args: string[],
+  options: SpawnAgentOptions
+): Promise<SpawnAgentResult> {
+  return new Promise((resolve) => {
+    const isWinBatch =
+      process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executablePath);
+    const cmd = isWinBatch ? process.env.ComSpec || "cmd.exe" : executablePath;
+    const cmdArgs = isWinBatch
+      ? [
+          "/d",
+          "/e:on",
+          "/v:off",
+          "/s",
+          "/c",
+          `"${[path.win32.normalize(executablePath), ...args].map(quoteBatchArgument).join(" ")}"`,
+        ]
+      : args;
+
+    const child = spawn(cmd, cmdArgs, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsVerbatimArguments: isWinBatch,
+    });
+
+    const maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024;
+    let stdout = "";
+    let stderr = "";
+    let totalBytes = 0;
+    let timedOut = false;
+    let killed = false;
+    let settled = false;
+    let spawnErr: NodeJS.ErrnoException | undefined;
+
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ stdout, stderr, code, killed, timedOut, error: spawnErr });
+    };
+
+    const timer =
+      options.timeout && options.timeout > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            killed = true;
+            child.kill("SIGTERM");
+            setTimeout(() => {
+              if (!settled) child.kill("SIGKILL");
+            }, 2000).unref();
+          }, options.timeout)
+        : undefined;
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+
+    child.stdout?.on("data", (chunk: string) => {
+      totalBytes += Buffer.byteLength(chunk, "utf8");
+      if (totalBytes > maxBuffer) {
+        killed = true;
+        child.kill("SIGTERM");
+        return;
+      }
+      stdout += chunk;
+      options.onStdoutChunk?.(chunk, stdout);
+    });
+
+    child.stderr?.on("data", (chunk: string) => {
+      totalBytes += Buffer.byteLength(chunk, "utf8");
+      if (totalBytes > maxBuffer) {
+        killed = true;
+        child.kill("SIGTERM");
+        return;
+      }
+      stderr += chunk;
+      options.onStderrChunk?.(chunk, stderr);
+    });
+
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      spawnErr = err;
+      finish(null);
+    });
+
+    child.on("close", (code) => {
+      finish(code);
+    });
+
+    child.stdin?.on("error", () => {});
+    if (options.stdinPrompt !== undefined) {
+      child.stdin?.end(options.stdinPrompt);
+    } else {
+      child.stdin?.end();
+    }
+  });
+}
+
 export function execAgentFile(
   executablePath: string,
   args: string[],

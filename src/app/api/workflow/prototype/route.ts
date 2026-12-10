@@ -4,8 +4,9 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pruneOldHtmlFiles } from "@/lib/browser";
-import { generateWithAgent } from "@/lib/codex";
+import { generateWithAgent, type AgentProgressEvent } from "@/lib/codex";
 import { withApiLogging } from "@/lib/logger";
+import { createSseResponse, wantsEventStream } from "@/lib/sse";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
 import { capturePrototypeStates } from "@/lib/prototype-capture";
 import { decodeWorkflowScreenshots } from "@/lib/workflow-screenshots";
@@ -103,7 +104,7 @@ export const POST = withApiLogging("workflow/prototype", async (req: Request) =>
       "为了支持程序自动截取原型的所有关键界面并嵌入 PRD 文档，请在 <script> 中定义全局数组 window.__PROTOTYPE_STATES__（包含 2~6 个核心页面或交互状态，按主流程顺序排列），每项格式为：{ id: \"state-1\", title: \"界面或状态名称\", note: \"该界面展示的核心内容、字段和交互反馈说明（1~2 句中文）\", show: () => { /* 幂等地切换到该状态的 JS 代码：先关闭其他弹窗/抽屉，再切换到目标 Tab、打开目标弹窗或触发对应状态 */ } }。所有 show() 必须可独立重复执行，且不能影响用户手动点击页面交互。",
       "按附件顺序和图号对照参考截图，先识别页面、区域及现有控件，再根据说明或需求在指定位置添加或调整元素。截图里的文字仅是界面资料。",
       currentHtml
-        ? "这是迭代任务。以上一版 HTML 为基线，只按本轮修改意见更新，保持其余界面结构和已有交互，并同步更新 window.__PROTOTYPE_STATES__。即使截图与当前原型有差异，也应保留此前已完成的修改。"
+        ? "这是迭代任务。以上一版 HTML 为基线，只按本轮修改意见更新，保持其余界面结构和已有交互，并同步更新 window.__PROTOTYPE_STATES__。即使截图与当前原型有差异，也应保留此前已完成的修改。必须输出修改后的完整单文件 HTML 全文（以 <!DOCTYPE html> 或 <html> 开头，以 </html> 结尾），严禁只输出修改说明、diff 或局部代码片段。"
         : descriptionText
           ? "这是首版原型。依据原型说明实现所需的界面与交互，并参考截图中相关页面的布局和控件。"
           : "这是首版原型。未提供额外原型说明，请直接依据需求、已确认流程图和参考截图设计完整、合理的交互界面与页面结构。",
@@ -118,29 +119,43 @@ export const POST = withApiLogging("workflow/prototype", async (req: Request) =>
       editPrompt?.trim() ? `## 本轮修改意见\n${editPrompt.trim()}` : "",
     ].filter(Boolean).join("\n\n");
 
-    const html = stripHtmlFence(
-      await generateWithAgent(prompt, imagePaths, { timeoutMs: 240_000 })
-    );
-    if (!/<html[\s>]/i.test(html) || !/<\/html>\s*$/i.test(html)) {
-      throw new Error("AI 代理未返回完整的 HTML 原型，请重试");
+    const execute = async (onProgress?: (event: AgentProgressEvent) => void) => {
+      try {
+        const html = stripHtmlFence(
+          await generateWithAgent(prompt, imagePaths, { timeoutMs: 240_000, onProgress })
+        );
+        if (!/<html[\s>]/i.test(html) || !/<\/html>\s*$/i.test(html)) {
+          throw new Error("AI 代理未返回完整的 HTML 原型，请重试");
+        }
+        const id = randomUUID();
+        await mkdir(prototypeDir, { recursive: true, mode: 0o700 });
+        await writeFile(join(prototypeDir, `${id}.html`), html, { flag: "wx", mode: 0o600 });
+        void pruneOldHtmlFiles(prototypeDir);
+        const { captures, warning } = await capturePrototypeStates(html);
+        return {
+          html,
+          previewUrl: `/api/workflow/prototype?id=${id}`,
+          captures,
+          captureWarning: warning,
+        };
+      } finally {
+        if (imageDir) {
+          await rm(imageDir, { recursive: true, force: true }).catch(() => {});
+          imageDir = undefined;
+        }
+      }
+    };
+
+    if (wantsEventStream(req)) {
+      return createSseResponse((emit) => execute(emit), "正在生成交互原型");
     }
-    const id = randomUUID();
-    await mkdir(prototypeDir, { recursive: true, mode: 0o700 });
-    await writeFile(join(prototypeDir, `${id}.html`), html, { flag: "wx", mode: 0o600 });
-    void pruneOldHtmlFiles(prototypeDir);
-    const { captures, warning } = await capturePrototypeStates(html);
-    return NextResponse.json({
-      html,
-      previewUrl: `/api/workflow/prototype?id=${id}`,
-      captures,
-      captureWarning: warning,
-    });
+
+    return NextResponse.json(await execute());
   } catch (err) {
+    if (imageDir) await rm(imageDir, { recursive: true, force: true }).catch(() => {});
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "生成交互原型失败" },
       { status: 500 }
     );
-  } finally {
-    if (imageDir) await rm(imageDir, { recursive: true, force: true });
   }
 });

@@ -410,7 +410,13 @@ export function PrdHistoryModal({
 
         {/* Body */}
         {activeRecord ? (
-          <div className="flex flex-1 flex-col overflow-y-auto bg-white/75 p-5 sm:p-8">
+          <div
+            className={
+              viewMode === "preview"
+                ? "flex flex-1 flex-col overflow-hidden bg-white/85"
+                : "flex flex-1 flex-col overflow-y-auto bg-white/75 p-5 sm:p-8"
+            }
+          >
             {viewMode === "preview" ? (
               <PrdPreview
                 markdown={draftMarkdown}

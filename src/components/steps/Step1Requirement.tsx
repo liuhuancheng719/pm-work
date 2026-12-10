@@ -13,6 +13,8 @@ import {
   GitBranch,
   Layout,
   Loader2,
+  Maximize2,
+  Minimize2,
   Plug,
   RotateCcw,
   Settings,
@@ -100,7 +102,9 @@ export function Step1Requirement({
   listening,
 }: Step1RequirementProps) {
   const roundTrack = useRef<HTMLDivElement | null>(null);
+  const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [editorExpanded, setEditorExpanded] = useState(false);
   const rounds = clarification?.rounds ?? [];
   const roundCount = rounds.length;
   const totalQuestions = rounds.reduce((sum, round) => sum + round.length, 0);
@@ -128,6 +132,19 @@ export function Step1Requirement({
       setHistoryExpanded(false);
     }
   }, [clarificationReady]);
+
+  useEffect(() => {
+    if (!editorExpanded) return;
+    expandedTextareaRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setEditorExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editorExpanded]);
 
   return (
     <section className="min-w-0 space-y-5">
@@ -160,21 +177,33 @@ export function Step1Requirement({
           <label htmlFor="requirement" className="text-sm font-semibold text-[#18181b]">
             需求内容
           </label>
-          <span className="rounded-full border border-black/[0.08] bg-white/60 px-2.5 py-0.5 text-xs font-medium text-[#52525b]">
-            {requirement.length} 字
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full border border-black/[0.08] bg-white/60 px-2.5 py-0.5 text-xs font-medium text-[#52525b]">
+              {requirement.length} 字
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditorExpanded(true)}
+              title="放大长屏查看与修改"
+              aria-label="放大长屏查看与修改需求内容"
+              className="mac-btn-subtle inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>放大编辑</span>
+            </button>
+          </div>
         </div>
 
-        <div className="mac-input-shell mt-3">
+        <div className="mac-input-shell relative mt-3">
           <textarea
             id="requirement"
             rows={7}
             value={requirement}
             onChange={(event) => onRequirementChange(event.target.value)}
             placeholder="描述业务背景、目标、核心功能和已知规则"
-            className="block w-full resize-y rounded-t-2xl bg-transparent p-4 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
+            className="block w-full resize-y rounded-2xl bg-transparent p-4 pb-12 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
           />
-          <div className="flex justify-end border-t border-black/[0.08] px-3 py-2.5">
+          <div className="absolute right-3 bottom-3 z-10">
             {renderPromptActions("requirement")}
           </div>
         </div>
@@ -743,6 +772,72 @@ export function Step1Requirement({
           </button>
         </div>
       </div>
+
+      {editorExpanded && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="放大编辑需求内容"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setEditorExpanded(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-3 backdrop-blur-md sm:p-6"
+        >
+          <div className="mac-card flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden bg-white/92 shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] px-5 py-3.5 sm:px-6">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="text-sm font-semibold text-[#18181b]">需求内容</span>
+                {title.trim() && (
+                  <span className="hidden max-w-[360px] truncate text-xs text-[#71717a] sm:inline">
+                    · {title.trim()}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full border border-black/[0.08] bg-white/70 px-2.5 py-0.5 text-xs font-medium text-[#52525b]">
+                  {requirement.length} 字
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditorExpanded(false)}
+                  title="退出放大 (ESC)"
+                  aria-label="退出放大"
+                  className="mac-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>收起</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="relative flex min-h-0 flex-1">
+              <textarea
+                ref={expandedTextareaRef}
+                value={requirement}
+                onChange={(event) => onRequirementChange(event.target.value)}
+                placeholder="描述业务背景、目标、核心功能和已知规则"
+                className="min-h-0 w-full flex-1 resize-none bg-transparent px-5 py-4 pb-14 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none sm:px-6 sm:py-5 sm:pb-14"
+              />
+              <div className="absolute right-4 bottom-4 z-10 sm:right-5">
+                {renderPromptActions("requirement")}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.08] bg-white/60 px-5 py-3 sm:px-6">
+              <span className="text-xs text-[#71717a]">内容实时同步 · 按 ESC 退出放大</span>
+              <button
+                type="button"
+                onClick={() => setEditorExpanded(false)}
+                className="mac-btn-secondary h-9 px-3.5 text-xs"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

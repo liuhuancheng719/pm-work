@@ -34,6 +34,7 @@ export interface Step4PrdProps {
   availableMarkers: AvailableMarker[];
   contextSummary: string[];
   busy: string;
+  prdElapsedMs?: number;
   copiedPrd: boolean;
   expandedModule: string | null;
   onToggleExpand: (moduleId: string) => void;
@@ -75,6 +76,7 @@ export function Step4Prd({
   availableMarkers,
   contextSummary,
   busy,
+  prdElapsedMs,
   copiedPrd,
   expandedModule,
   onToggleExpand,
@@ -250,9 +252,16 @@ export function Step4Prd({
             )}
           </div>
           {isGenerating ? (
-            <p className="mt-4 text-sm font-medium text-[#18181b]">
-              正在生成 PRD，请耐心等候...
-            </p>
+            <div className="mt-4 flex flex-col items-center gap-1.5">
+              <p className="text-sm font-medium text-[#18181b]">
+                正在生成 PRD，请耐心等候...
+              </p>
+              {typeof prdElapsedMs === "number" && (
+                <span className="text-xs tabular-nums text-[#71717a]">
+                  已耗时 {Math.max(0, Math.floor(prdElapsedMs / 1000))}s
+                </span>
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -505,14 +514,14 @@ export function Step4Prd({
 
               {markersOpen && (
                 <div className="border-t border-black/[0.06] bg-white/45 p-3.5">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="flex flex-wrap gap-3">
                     {availableMarkers.map((marker) => {
                       const embedded = embeddedSet.has(marker.id);
                       const insertedNow = justInsertedId === marker.id;
                       return (
                         <div
                           key={marker.id}
-                          className="group/card flex flex-col overflow-hidden rounded-[10px] border border-black/[0.08] bg-white/80 transition hover:border-black/[0.16] hover:bg-white"
+                          className="group/card flex w-[200px] shrink-0 flex-col overflow-hidden rounded-[10px] border border-black/[0.08] bg-white/80 transition hover:border-black/[0.16] hover:bg-white"
                         >
                           <button
                             type="button"
@@ -638,8 +647,8 @@ export function Step4Prd({
           <div className="mt-4 flex-1">
             {viewMode === "preview" ? (
               <div
-                className={`overflow-y-auto rounded-2xl border border-black/[0.08] bg-white/75 px-5 py-5 shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] sm:px-8 sm:py-7 ${
-                  isExpanded ? "max-h-[72vh] min-h-[60vh]" : "max-h-[64vh] min-h-[420px]"
+                className={`flex flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white/85 shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] ${
+                  isExpanded ? "h-[72vh] min-h-[60vh]" : "h-[64vh] min-h-[420px]"
                 }`}
               >
                 <PrdPreview

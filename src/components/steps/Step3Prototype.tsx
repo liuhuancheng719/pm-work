@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileText,
   Layout,
   Loader2,
   Plus,
@@ -313,50 +314,70 @@ export function Step3Prototype({
               </div>
             </div>
 
-            {/* Streamlined 2-button action bar */}
+            {/* Next step selection — unified card style with Step 1 & Step 2 */}
             <div className="mt-5 border-t border-black/[0.08] pt-4">
-              <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#18181b]">选择下一步</h3>
+                <span className="text-xs text-[#52525b]">可先生成原型，或直接进入 PRD</span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
                   onClick={onGeneratePrototype}
                   disabled={!canGenerate}
-                  className={
-                    hasPrototype
-                      ? "mac-btn-secondary px-4 py-2.5"
-                      : "mac-btn-primary px-5 py-2.5"
-                  }
+                  className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
                 >
-                  {busy === "prototype" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
-                  )}
-                  {hasPrototype
-                    ? busy === "prototype"
-                      ? "正在更新原型"
-                      : "更新原型"
-                    : busy === "prototype"
-                      ? "正在生成交互原型"
-                      : "生成交互原型"}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#18181b] text-white">
+                      {busy === "prototype" ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                    </span>
+                    <ArrowRight className="h-4 w-4 text-[#71717a] transition group-hover:translate-x-0.5 group-hover:text-[#18181b]" />
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[#18181b]">
+                      {hasPrototype
+                        ? busy === "prototype"
+                          ? "正在更新原型"
+                          : "更新交互原型"
+                        : busy === "prototype"
+                          ? "正在生成交互原型"
+                          : "生成交互原型"}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[#52525b]">
+                      {hasPrototype
+                        ? "按修改意见迭代当前可点击原型"
+                        : "基于需求、流程图与参考图生成原型"}
+                    </p>
+                  </div>
                 </button>
 
                 <button
                   type="button"
                   onClick={onNextToPrd}
                   disabled={Boolean(busy)}
-                  className={
-                    hasPrototype
-                      ? "mac-btn-primary px-5 py-2.5"
-                      : "mac-btn-secondary px-4 py-2.5"
-                  }
+                  className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
                 >
-                  <span>下一步：生成 PRD</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#18181b] text-white">
+                      <FileText className="h-4 w-4" />
+                    </span>
+                    <ArrowRight className="h-4 w-4 text-[#71717a] transition group-hover:translate-x-0.5 group-hover:text-[#18181b]" />
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[#18181b]">
+                      {hasPrototype ? "携带交互原型生成 PRD" : "仅携带参考内容生成 PRD"}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[#52525b]">
+                      {carryOverHint}
+                    </p>
+                  </div>
                 </button>
               </div>
-              <p className="mt-2.5 text-right text-xs text-[#71717a]">
-                {carryOverHint}
-              </p>
             </div>
           </section>
         )}
@@ -437,7 +458,7 @@ export function Step3Prototype({
                 <p className="mt-2 max-w-md text-xs leading-relaxed text-[#71717a]">
                   {busy === "prototype"
                     ? "正在根据需求、流程图与参考信息构建可点击页面，请稍候。"
-                    : "点击左侧「生成交互原型」即可在此直接体验可点击原型；若无需交互原型，可直接点「下一步：生成 PRD」"}
+                    : "点击左侧「生成交互原型」即可在此直接体验可点击原型；若无需交互原型，可直接点「仅携带参考内容生成 PRD」"}
                 </p>
               </div>
             )}

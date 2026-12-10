@@ -6,21 +6,24 @@ import {
   Document,
   ExternalHyperlink,
   HeadingLevel,
+  HighlightColor,
   ImageRun,
   LevelFormat,
   Packer,
   Paragraph,
+  ShadingType,
   Table,
   TableCell,
   TableRow,
   TextRun,
+  UnderlineType,
   VerticalAlignTable,
   WidthType,
   type INumberingOptions,
   type IRunOptions,
   type ParagraphChild,
 } from "docx";
-import { lexer, type MarkedToken, type Token } from "marked";
+import { Lexer, lexer, type MarkedToken, type Token } from "marked";
 import sharp from "sharp";
 import {
   decodeSingleDataUrlImage,
@@ -30,6 +33,7 @@ import {
   ensureInlineImagePlaceholders,
   type InlineAssetHint,
 } from "@/lib/prd-inline-images";
+import { prdBlockAlignment, readPrdInlineTag } from "@/lib/prd-editor-markdown";
 import {
   MAX_PROTOTYPE_IMAGE_BYTES,
   MAX_PROTOTYPE_IMAGES,
@@ -126,10 +130,50 @@ function buildAssetParagraphs(asset: PreparedWordAsset): Paragraph[] {
   ];
 }
 
-function inline(tokens: Token[], style: IRunOptions = {}): ParagraphChild[] {
+const inlineHtmlStyles: Record<string, IRunOptions> = {
+  u: { underline: { type: UnderlineType.SINGLE } },
+  strong: { bold: true },
+  b: { bold: true },
+  em: { italics: true },
+  i: { italics: true },
+  s: { strike: true },
+  del: { strike: true },
+  code: { font: "Consolas" },
+};
+
+function wordAlignment(value?: string | null) {
+  if (value === "justify") return AlignmentType.JUSTIFIED;
+  if (value === "left" || value === "center" || value === "right") return value;
+}
+
+function inline(tokens: Token[], baseStyle: IRunOptions = {}): ParagraphChild[] {
+  const htmlStyles: { tag: string; style: IRunOptions }[] = [];
   return tokens.flatMap<ParagraphChild>((value) => {
     const token = value as MarkedToken;
+    const style = htmlStyles.at(-1)?.style ?? baseStyle;
     switch (token.type) {
+      case "html": {
+        const tag = readPrdInlineTag(token.raw);
+        if (!tag) return [new TextRun({ ...style, text: token.raw })];
+        if (tag.closing) {
+          const index = htmlStyles.findLastIndex((entry) => entry.tag === tag.tag);
+          if (index >= 0) htmlStyles.length = index;
+        } else if (tag.tag === "br") {
+          return [new TextRun({ break: 1 })];
+        } else {
+          const nextStyle: IRunOptions = {
+            ...style,
+            ...inlineHtmlStyles[tag.tag],
+            ...(tag.color && { color: tag.color.slice(1) }),
+            ...(tag.fontSize && { size: Math.round(Number.parseInt(tag.fontSize, 10) * 1.5) }),
+            ...(tag.tag === "mark" && (tag.background
+              ? { shading: { type: ShadingType.CLEAR, fill: tag.background.slice(1) } }
+              : { highlight: HighlightColor.YELLOW })),
+          };
+          htmlStyles.push({ tag: tag.tag, style: nextStyle });
+        }
+        return [];
+      }
       case "strong":
         return inline(token.tokens ?? [], { ...style, bold: true });
       case "em":
@@ -187,6 +231,7 @@ function markdownBlocks(
                 isFirst && block.depth === 1
                   ? HeadingLevel.TITLE
                   : headings[block.depth - 1],
+              alignment: wordAlignment(prdBlockAlignment(block.tokens)),
               children: inline(block.tokens),
             })
           );
@@ -216,12 +261,8 @@ function markdownBlocks(
                           shading: index === 0 ? { fill: "F1F3F5" } : undefined,
                           children: [
                             new Paragraph({
-                              alignment:
-                                cell.align === "right"
-                                  ? AlignmentType.RIGHT
-                                  : cell.align === "center"
-                                    ? AlignmentType.CENTER
-                                    : AlignmentType.LEFT,
+                              alignment: wordAlignment(prdBlockAlignment(cell.tokens) ?? cell.align)
+                                ?? AlignmentType.LEFT,
                               children: inline(
                                 cell.tokens,
                                 index === 0 ? { bold: true } : {}
@@ -261,15 +302,17 @@ function markdownBlocks(
           }
           for (const item of block.items) {
             const [first, ...rest] = item.tokens;
-            const text =
+            const firstTokens =
               first && (first.type === "text" || first.type === "paragraph")
-                ? inline(first.tokens ?? [first])
-                : [new TextRun(item.text)];
+                ? first.tokens ?? [first]
+                : undefined;
+            const text = firstTokens ? inline(firstTokens) : [new TextRun(item.text)];
             blocks.push(
               new Paragraph({
                 children: item.task
                   ? [new TextRun(item.checked ? "☑ " : "☐ "), ...text]
                   : text,
+                alignment: wordAlignment(prdBlockAlignment(firstTokens ?? [])),
                 numbering: block.ordered ? { reference, level: 0 } : undefined,
                 bullet: block.ordered ? undefined : { level },
               })
@@ -316,7 +359,29 @@ function markdownBlocks(
             }
             break;
           }
-          blocks.push(new Paragraph({ children: inline(block.tokens ?? [block]) }));
+          const tokens = block.tokens ?? [block];
+          blocks.push(new Paragraph({
+            alignment: wordAlignment(prdBlockAlignment(tokens)),
+            children: inline(tokens),
+          }));
+          break;
+        }
+        case "html": {
+          const pattern = /<p\b([^<>]*)>([\s\S]*?)<\/p\s*>/gi;
+          const paragraphs = [...block.raw.matchAll(pattern)];
+          if (!paragraphs.length || block.raw.replace(pattern, "").trim()) {
+            blocks.push(new Paragraph({ text: block.raw.trim() }));
+            break;
+          }
+          for (const [, attrs, text] of paragraphs) {
+            const style = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+            const align = /(?:^|;)\s*text-align\s*:\s*(left|center|right|justify)\s*(?:;|$)/i
+              .exec(style?.[1] ?? style?.[2] ?? "")?.[1].toLowerCase();
+            blocks.push(new Paragraph({
+              alignment: wordAlignment(align),
+              children: inline(Lexer.lexInline(text, { gfm: true })),
+            }));
+          }
           break;
         }
         default:

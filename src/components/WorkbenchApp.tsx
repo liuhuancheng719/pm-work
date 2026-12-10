@@ -20,7 +20,6 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
-  Wand2,
   X,
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
@@ -201,6 +200,11 @@ export function WorkbenchApp() {
   const draftHydrated = useRef(false);
 
   const [busy, setBusy] = useState<string>("");
+  const [streamProgress, setStreamProgress] = useState<{
+    stage: string;
+    elapsedMs: number;
+    outputChars: number;
+  } | null>(null);
   const [notice, setNotice] = useState<{ type: "info" | "error"; text: string } | null>(null);
   const [copiedPrd, setCopiedPrd] = useState(false);
   const [previewImage, setPreviewImage] = useState<{
@@ -541,6 +545,74 @@ export function WorkbenchApp() {
     state.prototypeHtml,
   ]);
 
+  async function postWorkflowStream<T = Record<string, unknown>>(
+    url: string,
+    payload: unknown,
+    stageLabel: string
+  ): Promise<T> {
+    setStreamProgress({ stage: stageLabel, elapsedMs: 0, outputChars: 0 });
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/event-stream") || !res.body) {
+        const json = (await res.json()) as T & { error?: string };
+        if (!res.ok) throw new Error(json.error || "请求失败");
+        return json;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalResult: T | undefined;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() ?? "";
+
+        for (const block of blocks) {
+          if (!block.trim()) continue;
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+          const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+          if (eventName === "progress") {
+            setStreamProgress({
+              stage: (parsed.stage as string) || stageLabel,
+              elapsedMs: Number(parsed.elapsedMs) || 0,
+              outputChars: Number(parsed.outputChars) || 0,
+            });
+          } else if (eventName === "error") {
+            throw new Error(typeof parsed.error === "string" ? parsed.error : "生成失败");
+          } else if (eventName === "result") {
+            finalResult = parsed as T;
+          }
+        }
+      }
+
+      if (finalResult === undefined) {
+        throw new Error("流式连接意外中断，请重试");
+      }
+      return finalResult;
+    } finally {
+      setStreamProgress(null);
+    }
+  }
+
   function showError(err: unknown) {
     setNotice({
       type: "error",
@@ -628,70 +700,24 @@ export function WorkbenchApp() {
     }
   }
 
-  async function handleOptimizePrompt(field: PromptField) {
-    const input = state[field];
-    if (!input.trim()) {
-      showError(field === "requirement" ? "请先填写需求内容" : "请先填写修改意见");
-      return;
-    }
-    setBusy(`optimize-${field}`);
-    setNotice(null);
-    try {
-      const res = await fetch("/api/workflow/optimize-prompt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requirement: input, target: field }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
-      setState((prev) => (prev[field] === input ? { ...prev, [field]: json.optimized } : prev));
-      showInfo("提示词已优化");
-    } catch (err) {
-      showError(err);
-    } finally {
-      setBusy("");
-    }
-  }
-
   function renderPromptActions(field: PromptField) {
     const recording = listening === field;
     const voiceLabel = recording ? "停止语音" : "语音输入";
     return (
-      <div
-        role="group"
-        aria-label={field === "requirement" ? "需求输入工具" : "修改意见输入工具"}
-        className="flex flex-wrap items-center gap-2"
+      <button
+        type="button"
+        aria-label={voiceLabel}
+        title={voiceLabel}
+        onClick={() => toggleVoiceInput(field)}
+        disabled={Boolean(busy || (listening && !recording))}
+        className={`size-9 shadow-sm backdrop-blur-sm ${
+          recording
+            ? "inline-flex animate-pulse items-center justify-center rounded-full border border-red-400/60 bg-red-500/15 text-red-600 transition"
+            : "mac-btn-icon bg-white/85 hover:bg-white"
+        }`}
       >
-        <button
-          type="button"
-          aria-label={voiceLabel}
-          title={voiceLabel}
-          onClick={() => toggleVoiceInput(field)}
-          disabled={Boolean(busy || (listening && !recording))}
-          className={`size-9 ${
-            recording
-              ? "inline-flex animate-pulse items-center justify-center rounded-full border border-red-400/60 bg-red-500/15 text-red-600 transition"
-              : "mac-btn-icon"
-          }`}
-        >
-          {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-[#18181b]" />}
-        </button>
-        <button
-          type="button"
-          aria-label="AI 润色"
-          title="一键优化表达"
-          onClick={() => handleOptimizePrompt(field)}
-          disabled={Boolean(busy || listening || !state[field].trim())}
-          className="mac-btn-accent h-9 px-3.5"
-        >
-          {busy === `optimize-${field}` ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Wand2 className="h-3.5 w-3.5" />
-          )}
-          <span>AI 润色</span>
-        </button>
-      </div>
+        {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-[#18181b]" />}
+      </button>
     );
   }
 
@@ -947,13 +973,11 @@ export function WorkbenchApp() {
       ]);
       const codeContext = formatCodeContext(codeMatches);
       const localKnowledgeContext = formatCodeContext(localKbMatches);
-      const res = await fetch("/api/workflow/clarify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requirement, answered, codeContext, localKnowledgeContext }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
+      const json = await postWorkflowStream<{ questions?: unknown[] }>(
+        "/api/workflow/clarify",
+        { requirement, answered, codeContext, localKnowledgeContext },
+        "正在梳理澄清问题"
+      );
 
       const rawQuestions = Array.isArray(json.questions) ? json.questions : [];
       const items: ClarificationAnswer[] = rawQuestions
@@ -1046,10 +1070,14 @@ export function WorkbenchApp() {
       ]);
       const codeContext = formatCodeContext(codeMatches);
       const localKnowledgeContext = formatCodeContext(localKbMatches);
-      const res = await fetch("/api/workflow/flowchart", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const json = await postWorkflowStream<{
+        mermaid: string;
+        htmlUrl: string;
+        imageDataUrl?: string;
+        renderWarning?: string;
+      }>(
+        "/api/workflow/flowchart",
+        {
           title: state.title.trim() || resolveRequirementTitle("", state.requirement),
           requirement: state.requirement,
           codeSuggestions: codeContext,
@@ -1057,13 +1085,12 @@ export function WorkbenchApp() {
           supplementedRequirement: useFeedback
             ? [state.supplementedRequirement, feedbackNote].filter(Boolean).join("\n")
             : state.supplementedRequirement,
-          clarification: formatClarificationForPrompt(rounds),
+          clarification: clarificationStale ? "" : formatClarificationForPrompt(rounds),
           currentMermaid: useFeedback ? state.flowchartMermaid : "",
           feedback: useFeedback ? feedbackNote : "",
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
+        },
+        "正在生成业务流程图"
+      );
       unlockStep(2);
       setState((prev) => {
         if (prev.requirement !== state.requirement) return prev;
@@ -1199,10 +1226,14 @@ export function WorkbenchApp() {
     setBusy("prototype");
     setNotice(null);
     try {
-      const res = await fetch("/api/workflow/prototype", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const json = await postWorkflowStream<{
+        html: string;
+        previewUrl: string;
+        captures?: PrototypeCaptureItem[];
+        captureWarning?: string;
+      }>(
+        "/api/workflow/prototype",
+        {
           requirement: state.requirement,
           supplementedRequirement: state.supplementedRequirement,
           flowchartMermaid: state.flowchartMermaid,
@@ -1214,10 +1245,9 @@ export function WorkbenchApp() {
           description: state.prototypeDescription,
           currentHtml: state.prototypeHtml,
           editPrompt: isEdit ? editPromptSnapshot : "",
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
+        },
+        isEdit ? "正在修改交互原型" : "正在生成交互原型"
+      );
       if (version !== screenshotUploadVersion.current) return;
       const captures = Array.isArray(json.captures) ? json.captures : [];
       setState((prev) => ({
@@ -1488,10 +1518,9 @@ export function WorkbenchApp() {
         enabledKnowledgeBaseIds.length > 0 && currentRequirement.trim()
           ? formatCodeContext(await getLocalKnowledgeMatches())
           : "";
-      const res = await fetch("/api/workflow/prd", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const json = await postWorkflowStream<{ prdMarkdown: string }>(
+        "/api/workflow/prd",
+        {
           title: requestTitle,
           requirement: currentRequirement,
           codeSuggestions: codeMatch?.matches.map(({ filePath }) => filePath).join("\n") ?? "",
@@ -1521,10 +1550,9 @@ export function WorkbenchApp() {
                 dataUrl: previewUrl,
               }))
             : undefined,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
+        },
+        "正在生成 PRD 文档"
+      );
       if (version === screenshotUploadVersion.current) {
         setState((prev) => ({
           ...prev,
@@ -2296,6 +2324,24 @@ export function WorkbenchApp() {
             </div>
         </div>
 
+        {streamProgress && !(state.currentStep === 4 && busy === "prd") && (
+          <div
+            className="mb-5 flex flex-col gap-1.5 rounded-[14px] border border-[#007aff]/25 bg-white/85 px-4 py-3 text-sm text-[#18181b] backdrop-blur-xl"
+            style={{ boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium">
+                <Loader2 className="h-4 w-4 animate-spin text-[#007aff]" />
+                <span>{streamProgress.stage}…</span>
+              </div>
+              <span className="text-xs tabular-nums text-[#71717a]">
+                已耗时 {Math.max(0, Math.floor(streamProgress.elapsedMs / 1000))}s
+                {streamProgress.outputChars > 0 ? ` · 已接收 ${streamProgress.outputChars} 字` : ""}
+              </span>
+            </div>
+          </div>
+        )}
+
         {notice && (
           <div
             className={`mb-5 flex flex-wrap items-center justify-between gap-2 rounded-[14px] border px-4 py-3 text-sm backdrop-blur-xl ${
@@ -2425,7 +2471,7 @@ export function WorkbenchApp() {
 
                       {state.flowchartMermaid ? (
                         <div>
-                          <div className="mac-input-shell mt-3">
+                          <div className="mac-input-shell relative mt-3">
                             <textarea
                               id="flowchart-feedback"
                               rows={4}
@@ -2435,9 +2481,9 @@ export function WorkbenchApp() {
                                 setState((prev) => ({ ...prev, flowchartFeedback }));
                               }}
                               placeholder="输入修改意见，例如：增加审批驳回分支"
-                              className="block w-full resize-y rounded-t-2xl bg-transparent p-4 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
+                              className="block w-full resize-y rounded-2xl bg-transparent p-4 pb-12 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
                             />
-                            <div className="flex justify-end border-t border-black/[0.08] px-3 py-2.5">
+                            <div className="absolute right-3 bottom-3 z-10">
                               {renderPromptActions("flowchartFeedback")}
                             </div>
                           </div>
@@ -2632,6 +2678,7 @@ export function WorkbenchApp() {
                 availableMarkers={availableMarkers}
                 contextSummary={contextSummary}
                 busy={busy}
+                prdElapsedMs={busy === "prd" ? streamProgress?.elapsedMs : undefined}
                 copiedPrd={copiedPrd}
                 expandedModule={expandedModule}
                 onToggleExpand={toggleExpand}

@@ -3,14 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildAgentEnv,
-  execAgentFile,
   getAgentDefinition,
   normalizeAgentPreference,
   resolveAgentBinary,
+  spawnAgentFile,
 } from "@/lib/agents";
 import { logError, logInfo } from "@/lib/logger";
 import { readConfig } from "@/lib/storage";
 import type { AgentCliId, AgentPreference } from "@/types/workbench";
+
+export interface AgentProgressEvent {
+  elapsedMs: number;
+  outputChars: number;
+}
+
+/** A user-facing message assembled without CLI output. */
+export class AgentRunError extends Error {}
 
 export interface AgentRunOptions {
   timeoutMs?: number;
@@ -21,6 +29,8 @@ export interface AgentRunOptions {
   useOutputLastMessage?: boolean;
   /** Explicitly force a specific agent (used by Settings connectivity test) */
   agentId?: AgentCliId;
+  /** Optional progress callback invoked as stdout chunks arrive. */
+  onProgress?: (event: AgentProgressEvent) => void;
 }
 
 export type CodexRunOptions = AgentRunOptions;
@@ -311,19 +321,19 @@ export async function generateWithAgent(
   let agentId = options?.agentId;
   if (!agentId) {
     if (!config.selectedAgentId) {
-      throw new Error("请先点击右上角「设置」，选择并绑定已安装的 AI 代理 CLI");
+      throw new AgentRunError("请先点击右上角「设置」，选择并绑定已安装的 AI 代理 CLI");
     }
     agentId = config.selectedAgentId;
   }
 
   const def = getAgentDefinition(agentId);
   if (!def) {
-    throw new Error("当前绑定的 AI 代理无效，请在设置中重新选择");
+    throw new AgentRunError("当前绑定的 AI 代理无效，请在设置中重新选择");
   }
 
   const command = resolveAgentBinary(def.binary);
   if (!command) {
-    throw new Error(
+    throw new AgentRunError(
       `未检测到已安装的 ${def.name}（${def.binary}），请先安装或在设置中切换其他代理`
     );
   }
@@ -331,7 +341,7 @@ export async function generateWithAgent(
   const savedPref = config.agentPreferences?.[agentId];
   const preference = normalizeAgentPreference(def, savedPref);
 
-  const timeoutMs = options?.timeoutMs ?? 150_000;
+  const timeoutMs = options?.timeoutMs ?? 240_000;
   const cwd = options?.cwd || tmpdir();
   const startedAt = Date.now();
   const built = await buildCommandForAgent(agentId, prompt, images, preference, options);
@@ -348,76 +358,73 @@ export async function generateWithAgent(
   });
 
   try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      const child = execAgentFile(
-        command,
-        built.args,
-        {
-          cwd,
-          timeout: timeoutMs,
-          maxBuffer: 8 * 1024 * 1024,
-          env: buildAgentEnv(),
-        },
-        (err, out, stderr) => {
-          const durationMs = Date.now() - startedAt;
-          const agyResult = agentId === "antigravity" ? readAgyResult(out) : undefined;
-          const response =
-            agentId === "antigravity"
-              ? agyResult?.status === "SUCCESS" ? agyResult.response : undefined
-              : out;
-          if (err || typeof response !== "string") {
-            const errno = err?.code;
-            const agyError = typeof agyResult?.error === "string" ? agyResult.error : "";
-            const detail = stderr.trim() || (agentId === "antigravity" ? agyError : out.trim());
-            logError("agent", `${def.name} 执行失败`, {
-              agentId,
-              durationMs,
-              code: errno,
-              killed: err?.killed,
-              message: err?.message.startsWith("Command failed:")
-                ? undefined
-                : err?.message.slice(0, 600),
-              stderr: detail.slice(0, 600),
-            });
-            if (err?.killed || errno === "ETIMEDOUT") {
-              reject(new Error(`${def.name} 响应超时，请稍后重试或精简内容`));
-            } else if (errno === "ENOENT") {
-              reject(new Error(`未检测到本地 ${def.binary} 命令，请确认已安装`));
-            } else if (agentId === "antigravity" && /input-format|output-format/i.test(detail)) {
-              reject(new Error("请更新 Antigravity CLI 以使用 stream-json 输入，或切换其他代理"));
-            } else if (/login|auth|unauthorized|not logged|未登录/i.test(detail)) {
-              const loginCmd = def.installGuides[process.platform === "win32" ? "win" : "mac"].loginCommand;
-              reject(
-                new Error(
-                  `${def.name} 尚未登录，请先在终端执行「${loginCmd}」完成授权`
-                )
-              );
-            } else {
-              reject(new Error(`${def.name} 生成失败，请稍后重试或检查登录状态`));
-            }
-          } else {
-            logInfo("agent", `${def.name} 执行完成`, {
-              agentId,
-              durationMs,
-              outputChars: response.length,
-            });
-            resolve(response);
-          }
-        }
-      );
-      child.stdin?.on("error", () => {});
-      if (built.stdinPrompt !== undefined) {
-        child.stdin?.end(built.stdinPrompt);
+    const result = await spawnAgentFile(command, built.args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: buildAgentEnv(),
+      stdinPrompt: built.stdinPrompt,
+      onStdoutChunk: (_chunk, totalStdout) => {
+        options?.onProgress?.({
+          elapsedMs: Date.now() - startedAt,
+          outputChars: totalStdout.length,
+        });
+      },
+    });
+
+    const durationMs = Date.now() - startedAt;
+    const out = result.stdout;
+    const stderr = result.stderr;
+    const agyResult = agentId === "antigravity" ? readAgyResult(out) : undefined;
+    const response =
+      agentId === "antigravity"
+        ? agyResult?.status === "SUCCESS"
+          ? agyResult.response
+          : undefined
+        : out;
+    const failed = Boolean(result.error) || result.code !== 0 || result.timedOut || typeof response !== "string";
+
+    if (failed) {
+      const errno = result.error?.code;
+      const agyError = typeof agyResult?.error === "string" ? agyResult.error : "";
+      const detail = stderr.trim() || (agentId === "antigravity" ? agyError : out.trim());
+      logError("agent", `${def.name} 执行失败`, {
+        agentId,
+        durationMs,
+        code: errno ?? result.code,
+        killed: result.killed,
+        timedOut: result.timedOut,
+        outputChars: out.length,
+        stderrChars: stderr.length,
+      });
+      if (result.timedOut || result.killed || errno === "ETIMEDOUT") {
+        const effortHint = preference.effort ? `（当前思考等级：${preference.effort}）` : "";
+        throw new AgentRunError(
+          `${def.name} 响应超时${effortHint}，请调低思考等级、精简内容或稍后重试`
+        );
+      } else if (errno === "ENOENT") {
+        throw new AgentRunError(`未检测到本地 ${def.binary} 命令，请确认已安装`);
+      } else if (agentId === "antigravity" && /input-format|output-format/i.test(detail)) {
+        throw new AgentRunError("请更新 Antigravity CLI 以使用 stream-json 输入，或切换其他代理");
+      } else if (/login|auth|unauthorized|not logged|未登录/i.test(detail)) {
+        const loginCmd = def.installGuides[process.platform === "win32" ? "win" : "mac"].loginCommand;
+        throw new AgentRunError(`${def.name} 尚未登录，请先在终端执行「${loginCmd}」完成授权`);
       } else {
-        child.stdin?.end();
+        throw new AgentRunError(`${def.name} 生成失败，请稍后重试或检查登录状态`);
       }
+    }
+
+    logInfo("agent", `${def.name} 执行完成`, {
+      agentId,
+      durationMs,
+      outputChars: response.length,
     });
 
     if (built.lastMessagePath) {
       const lastMessage = await readFile(built.lastMessagePath, "utf-8").catch(() => "");
       if (lastMessage.trim()) return lastMessage;
     }
-    return stdout;
+    return response;
   } finally {
     if (built.outDir) {
       await rm(built.outDir, { recursive: true, force: true }).catch(() => {});
