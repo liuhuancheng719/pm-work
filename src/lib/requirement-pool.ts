@@ -2,11 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { logWarn } from "@/lib/logger";
+import { storeSuspendedRequirement } from "@/lib/requirement-storage";
+import { readConfig } from "@/lib/storage";
 import type {
   RequirementPoolMeta,
   RequirementPoolRecord,
   RequirementPoolSource,
   RequirementPoolStatus,
+  RequirementStorageSyncResult,
   WorkflowState,
   WorkflowStep,
 } from "@/types/workbench";
@@ -98,17 +102,18 @@ function normalizeMeta(value: unknown): RequirementPoolMeta | null {
   return meta;
 }
 
-export async function listRequirementPool(): Promise<RequirementPoolMeta[]> {
+export async function listRequirementPool(strict = false): Promise<RequirementPoolMeta[]> {
   await ensurePoolDir();
   try {
     const raw = await fs.readFile(INDEX_FILE, "utf-8");
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) throw new Error("需求池索引格式无效");
     return parsed
       .map(normalizeMeta)
       .filter((item): item is RequirementPoolMeta => item !== null)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  } catch {
+  } catch (err) {
+    if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return [];
   }
 }
@@ -148,6 +153,33 @@ function serializePoolWrite<T>(write: () => Promise<T>) {
   return result;
 }
 
+export function syncSuspendedRequirements(rootDir: string) {
+  return serializePoolWrite(async () => {
+    const result: Pick<RequirementStorageSyncResult, "suspended" | "failures"> = {
+      suspended: 0,
+      failures: [],
+    };
+    for (const item of await listRequirementPool(true)) {
+      if (item.status !== "suspended") continue;
+      try {
+        const record = await getRequirementPoolRecord(item.id);
+        if (!record || record.id !== item.id || record.status !== "suspended") {
+          throw new Error("无法读取已挂起需求");
+        }
+        await storeSuspendedRequirement(rootDir, record);
+        result.suspended++;
+      } catch (err) {
+        result.failures.push({
+          id: item.id,
+          title: item.title,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return result;
+  });
+}
+
 type PoolUpsert = {
   intakeCreateId?: string;
   id?: string;
@@ -163,7 +195,12 @@ export function upsertRequirementPoolRecord(input: PoolUpsert) {
   return serializePoolWrite(() => writePoolRecord(input));
 }
 
-async function writePoolRecord(input: PoolUpsert): Promise<{ meta: RequirementPoolMeta; isNew: boolean }> {
+async function writePoolRecord(input: PoolUpsert): Promise<{
+  meta: RequirementPoolMeta;
+  isNew: boolean;
+  archivePath?: string;
+  archiveWarning?: string;
+}> {
   await ensurePoolDir();
   const now = new Date().toISOString();
   const index = await listRequirementPool();
@@ -220,6 +257,20 @@ async function writePoolRecord(input: PoolUpsert): Promise<{ meta: RequirementPo
   ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   await writeJsonAtomic(INDEX_FILE, nextIndex);
 
+  if (record.status === "suspended" && record.snapshot) {
+    try {
+      const { requirementStorageDir } = await readConfig();
+      if (requirementStorageDir) {
+        const archivePath = await storeSuspendedRequirement(requirementStorageDir, record);
+        return { meta, isNew, archivePath };
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "请检查目录是否可写";
+      const archiveWarning = `本地归档失败（已挂起）：${message}`;
+      logWarn("pool", archiveWarning, { poolId: record.id });
+      return { meta, isNew, archiveWarning };
+    }
+  }
   return { meta, isNew };
 }
 

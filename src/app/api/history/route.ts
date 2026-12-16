@@ -15,6 +15,7 @@ export const POST = withApiLogging("history", async (req: Request) => {
       title?: string;
       prdMarkdown?: string;
       markers?: AvailableMarker[];
+      completed?: boolean;
     };
 
     if (typeof body?.prdMarkdown !== "string" || !body.prdMarkdown.trim()) {
@@ -26,6 +27,7 @@ export const POST = withApiLogging("history", async (req: Request) => {
       title: typeof body.title === "string" ? body.title : "",
       prdMarkdown: body.prdMarkdown,
       markers: Array.isArray(body.markers) ? body.markers : [],
+      completed: typeof body.completed === "boolean" ? body.completed : undefined,
     });
 
     return NextResponse.json(result);

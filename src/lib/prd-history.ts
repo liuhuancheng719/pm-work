@@ -76,20 +76,22 @@ function normalizeMeta(value: unknown): PrdHistoryMeta | null {
     title: raw.title,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
+    ...(typeof raw.completed === "boolean" ? { completed: raw.completed } : {}),
   };
 }
 
-export async function listPrdHistory(): Promise<PrdHistoryMeta[]> {
+export async function listPrdHistory(strict = false): Promise<PrdHistoryMeta[]> {
   await ensureHistoryDir();
   try {
     const raw = await fs.readFile(INDEX_FILE, "utf-8");
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) throw new Error("历史 PRD 索引格式无效");
     return parsed
       .map(normalizeMeta)
       .filter((item): item is PrdHistoryMeta => item !== null)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  } catch {
+  } catch (err) {
+    if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return [];
   }
 }
@@ -115,12 +117,26 @@ export async function getPrdHistoryRecord(
   }
 }
 
-export async function upsertPrdHistoryRecord(input: {
+type PrdHistoryUpsert = {
   id?: string;
   title: string;
   prdMarkdown: string;
   markers?: AvailableMarker[];
-}): Promise<{ meta: PrdHistoryMeta; isNew: boolean }> {
+  completed?: boolean;
+};
+
+let historyWrites = Promise.resolve();
+
+export function upsertPrdHistoryRecord(input: PrdHistoryUpsert) {
+  const write = historyWrites.then(() => writePrdHistoryRecord(input));
+  historyWrites = write.then(() => {}, () => {});
+  return write;
+}
+
+async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
+  meta: PrdHistoryMeta;
+  isNew: boolean;
+}> {
   await ensureHistoryDir();
   const now = new Date().toISOString();
   const index = await listPrdHistory();
@@ -135,23 +151,22 @@ export async function upsertPrdHistoryRecord(input: {
   const isNew = !existing;
 
   const cleanTitle = input.title.trim().slice(0, 120) || "未命名需求";
-  const record: PrdHistoryRecord = {
+  const completed = input.completed ?? existing?.completed;
+  const meta: PrdHistoryMeta = {
     id,
     title: cleanTitle,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
+    ...(completed === undefined ? {} : { completed }),
+  };
+  const record: PrdHistoryRecord = {
+    ...meta,
     prdMarkdown: input.prdMarkdown,
     markers: sanitizeMarkers(input.markers),
   };
 
   await writeJsonAtomic(recordFilePath(id), record);
 
-  const meta: PrdHistoryMeta = {
-    id: record.id,
-    title: record.title,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  };
   const nextIndex = [
     meta,
     ...index.filter((item) => item.id !== id),

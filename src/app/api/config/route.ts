@@ -3,8 +3,11 @@ import path from "path";
 import { NextResponse } from "next/server";
 import { isAgentInstalled } from "@/lib/agents";
 import { withApiLogging } from "@/lib/logger";
+import { getPrdHistoryRecord, listPrdHistory } from "@/lib/prd-history";
+import { syncSuspendedRequirements } from "@/lib/requirement-pool";
+import { storeCompletedRequirement } from "@/lib/requirement-storage";
 import { maskApiKey, readConfig, toPublicHelpdeskConfig, toPublicMcpServer, updateConfig } from "@/lib/storage";
-import type { PublicWorkbenchConfig, WorkbenchConfig } from "@/types/workbench";
+import type { PublicWorkbenchConfig, RequirementStorageSyncResult, WorkbenchConfig } from "@/types/workbench";
 
 function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
   const mcpServers = (config.mcpServers ?? []).map(toPublicMcpServer);
@@ -22,6 +25,7 @@ function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
     knowledgeBases: config.knowledgeBases ?? [],
     localKnowledgeDir: config.localKnowledgeDir?.trim() || "",
     prdArchiveDir: config.prdArchiveDir?.trim() || "",
+    requirementStorageDir: config.requirementStorageDir?.trim() || "",
     selectedAgentId,
     agentReady: isAgentInstalled(selectedAgentId),
   };
@@ -54,6 +58,40 @@ export const GET = withApiLogging("config", async () => {
   return NextResponse.json(toPublicConfig(config));
 });
 
+async function syncRequirementStorage(rootDir: string): Promise<RequirementStorageSyncResult> {
+  const result: RequirementStorageSyncResult = { suspended: 0, completed: 0, failures: [] };
+  const reportFailure = (title: string, err: unknown, id?: string) => {
+    result.failures.push({ id, title, error: err instanceof Error ? err.message : String(err) });
+  };
+
+  try {
+    const suspended = await syncSuspendedRequirements(rootDir);
+    result.suspended = suspended.suspended;
+    result.failures.push(...suspended.failures);
+  } catch (err) {
+    reportFailure("读取需求池", err);
+  }
+
+  try {
+    for (const item of await listPrdHistory(true)) {
+      if (item.completed !== true) continue;
+      try {
+        const record = await getPrdHistoryRecord(item.id);
+        if (!record || record.id !== item.id) throw new Error("无法读取历史 PRD");
+        if (record.completed !== true) continue;
+        await storeCompletedRequirement(rootDir, item.id, record.prdMarkdown);
+        result.completed++;
+      } catch (err) {
+        reportFailure(item.title, err, item.id);
+      }
+    }
+  } catch (err) {
+    reportFailure("读取历史 PRD 列表", err);
+  }
+
+  return result;
+}
+
 export const POST = withApiLogging("config", async (req: Request) => {
   try {
     const body = (await req.json()) as Partial<WorkbenchConfig> & { clearHelpdeskApiKey?: boolean };
@@ -64,6 +102,10 @@ export const POST = withApiLogging("config", async (req: Request) => {
     const nextPrdArchiveDir = await validateOptionalDir(
       body?.prdArchiveDir,
       "PRD 沉淀目录"
+    );
+    const nextRequirementStorageDir = await validateOptionalDir(
+      body?.requirementStorageDir,
+      "需求本地存放目录"
     );
     const helpdeskPatch: Partial<WorkbenchConfig> = {};
     for (const field of [
@@ -94,8 +136,14 @@ export const POST = withApiLogging("config", async (req: Request) => {
         : current.recentCodeDirs,
       localKnowledgeDir: nextLocalKnowledgeDir ?? current.localKnowledgeDir,
       prdArchiveDir: nextPrdArchiveDir ?? current.prdArchiveDir,
+      requirementStorageDir: nextRequirementStorageDir ?? current.requirementStorageDir,
     }));
-    return NextResponse.json(toPublicConfig(updated));
+    const publicConfig = toPublicConfig(updated);
+    if (nextRequirementStorageDir) {
+      const requirementStorageSync = await syncRequirementStorage(nextRequirementStorageDir);
+      return NextResponse.json({ ...publicConfig, requirementStorageSync });
+    }
+    return NextResponse.json(publicConfig);
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "保存配置失败" },

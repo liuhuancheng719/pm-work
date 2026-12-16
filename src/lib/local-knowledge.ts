@@ -336,16 +336,14 @@ export async function archivePrdToDirectory(
   }
 
   const baseName = `${sanitizeFileName(title)}-${formatDateStamp()}`;
-  let fileName = `${baseName}.md`;
-  let targetPath = path.join(resolvedRoot, fileName);
-
-  for (let suffix = 2; suffix <= 99; suffix++) {
-    const exists = await fs.access(targetPath).then(() => true, () => false);
-    if (!exists) break;
-    fileName = `${baseName}-${suffix}.md`;
-    targetPath = path.join(resolvedRoot, fileName);
+  for (let suffix = 1; ; suffix++) {
+    const fileName = `${baseName}${suffix === 1 ? "" : `-${suffix}`}.md`;
+    const filePath = path.join(resolvedRoot, fileName);
+    try {
+      await fs.writeFile(filePath, prdMarkdown, { encoding: "utf-8", flag: "wx" });
+      return { filePath, fileName };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
   }
-
-  await fs.writeFile(targetPath, prdMarkdown, "utf-8");
-  return { filePath: targetPath, fileName };
 }

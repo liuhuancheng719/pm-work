@@ -224,6 +224,7 @@ function createDefaultConfig(): WorkbenchConfig {
     knowledgeBases: [],
     localKnowledgeDir: "",
     prdArchiveDir: "",
+    requirementStorageDir: "",
     selectedAgentId: "",
     agentPreferences: {},
   };
@@ -367,6 +368,8 @@ export async function readConfig(): Promise<WorkbenchConfig> {
         "",
       prdArchiveDir:
         typeof record.prdArchiveDir === "string" ? record.prdArchiveDir.trim() : "",
+      requirementStorageDir:
+        typeof record.requirementStorageDir === "string" ? record.requirementStorageDir.trim() : "",
       selectedAgentId: normalizeSelectedAgentId(record.selectedAgentId),
       agentPreferences: normalizeAgentPreferences(record.agentPreferences),
     };
@@ -401,6 +404,8 @@ export async function writeConfig(config: WorkbenchConfig): Promise<void> {
       (typeof config.localKnowledgeDir === "string" ? config.localKnowledgeDir.trim() : ""),
     prdArchiveDir:
       typeof config.prdArchiveDir === "string" ? config.prdArchiveDir.trim() : "",
+    requirementStorageDir:
+      typeof config.requirementStorageDir === "string" ? config.requirementStorageDir.trim() : "",
     selectedAgentId: normalizeSelectedAgentId(config.selectedAgentId),
     agentPreferences: normalizeAgentPreferences(config.agentPreferences),
   };

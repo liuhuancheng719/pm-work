@@ -44,6 +44,7 @@ import type {
   KnowledgeBaseType,
   PublicMcpServerConfig,
   PublicWorkbenchConfig,
+  RequirementStorageSyncResult,
   WorkbenchConfig,
 } from "@/types/workbench";
 
@@ -64,12 +65,22 @@ type HelpdeskFields = Pick<PublicWorkbenchConfig,
 >;
 
 export type SettingsPatch = Partial<HelpdeskFields> &
-  Pick<WorkbenchConfig, "helpdeskApiKey" | "localKnowledgeDir" | "prdArchiveDir" | "intakeEnabled"> &
+  Pick<WorkbenchConfig,
+    "helpdeskApiKey" | "localKnowledgeDir" | "prdArchiveDir" | "requirementStorageDir" | "intakeEnabled"
+  > &
   { clearHelpdeskApiKey?: boolean };
+
+const directoryLabels = {
+  localKnowledgeDir: "本地知识库目录",
+  prdArchiveDir: "PRD 沉淀目录",
+  requirementStorageDir: "需求本地存放目录",
+};
+type DirectoryTarget = keyof typeof directoryLabels;
 
 export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
+  requirementStoragePrompt?: string;
   returnLabel?: string;
   config: PublicWorkbenchConfig;
   onClose: () => void;
@@ -82,7 +93,7 @@ export interface SettingsModalProps {
   onVerifyMcpServer: (id: string) => Promise<PublicMcpServerConfig>;
   onDeleteMcpServer: (id: string) => Promise<void>;
   onKnowledgeBasesChange?: (knowledgeBases: KnowledgeBaseItem[]) => void;
-  onSaveConfig: (patch: SettingsPatch) => Promise<void>;
+  onSaveConfig: (patch: SettingsPatch) => Promise<RequirementStorageSyncResult | undefined>;
 }
 
 interface AgentsApiResponse {
@@ -104,7 +115,7 @@ function IntakeToggleCard({
   onSaveConfig,
 }: {
   enabled: boolean;
-  onSaveConfig: (patch: SettingsPatch) => Promise<void>;
+  onSaveConfig: SettingsModalProps["onSaveConfig"];
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -264,6 +275,7 @@ function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config
 export function SettingsModal({
   open,
   initialTab = "agents",
+  requirementStoragePrompt = "",
   returnLabel = "返回工作台",
   config,
   onClose,
@@ -274,7 +286,7 @@ export function SettingsModal({
   onKnowledgeBasesChange,
   onSaveConfig,
 }: SettingsModalProps) {
-  const { mcpServers, knowledgeBases = [], localKnowledgeDir, prdArchiveDir } = config;
+  const { mcpServers, knowledgeBases = [], localKnowledgeDir, prdArchiveDir, requirementStorageDir } = config;
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [agents, setAgents] = useState<AgentCliStatus[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<AgentCliId | "">("");
@@ -303,15 +315,12 @@ export function SettingsModal({
   const [mcpError, setMcpError] = useState("");
   const [mcpSuccess, setMcpSuccess] = useState("");
 
-  // Local Knowledge Base & PRD Archive states
-  const [folderPickerTarget, setFolderPickerTarget] = useState<
-    "localKnowledgeDir" | "prdArchiveDir" | null
-  >(null);
-  const [savingDirTarget, setSavingDirTarget] = useState<
-    "localKnowledgeDir" | "prdArchiveDir" | null
-  >(null);
+  const [folderPickerTarget, setFolderPickerTarget] = useState<DirectoryTarget | null>(null);
+  const [savingDirTarget, setSavingDirTarget] = useState<DirectoryTarget | null>(null);
   const [localKbError, setLocalKbError] = useState("");
   const [localKbSuccess, setLocalKbSuccess] = useState("");
+  const [requirementStorageSync, setRequirementStorageSync] = useState<RequirementStorageSyncResult>();
+  const requirementStorageButton = useRef<HTMLButtonElement>(null);
   const [showKbForm, setShowKbForm] = useState(false);
   const [editingKbId, setEditingKbId] = useState<string | null>(null);
   const [kbType, setKbType] = useState<KnowledgeBaseType>("local");
@@ -366,6 +375,13 @@ export function SettingsModal({
     setActiveTab(initialTab);
     void fetchAgents(false);
   }, [open, initialTab, fetchAgents]);
+
+  useEffect(() => {
+    if (!open || activeTab !== "local-kb" || !requirementStoragePrompt) return;
+    const button = requirementStorageButton.current;
+    button?.scrollIntoView({ block: "center" });
+    button?.focus({ preventScroll: true });
+  }, [open, activeTab, requirementStoragePrompt]);
 
   useEffect(() => {
     if (!open) return;
@@ -568,16 +584,21 @@ export function SettingsModal({
   }
 
   async function handleSaveDir(
-    target: "localKnowledgeDir" | "prdArchiveDir",
+    target: DirectoryTarget,
     dirPath: string
   ) {
     setSavingDirTarget(target);
+    if (target === "requirementStorageDir") setRequirementStorageSync(undefined);
     setLocalKbError("");
     setLocalKbSuccess("");
     try {
-      await onSaveConfig({ [target]: dirPath });
-      const label = target === "localKnowledgeDir" ? "本地知识库目录" : "PRD 沉淀目录";
-      setLocalKbSuccess(dirPath ? `${label}已保存` : `已清除${label}`);
+      const sync = await onSaveConfig({ [target]: dirPath });
+      if (target === "requirementStorageDir" && sync) {
+        setRequirementStorageSync(sync);
+      } else {
+        const label = directoryLabels[target];
+        setLocalKbSuccess(dirPath ? `${label}已保存` : `已清除${label}`);
+      }
     } catch (err) {
       setLocalKbError(err instanceof Error ? err.message : "保存目录失败");
     } finally {
@@ -825,7 +846,7 @@ export function SettingsModal({
             >
               <BookOpen className="h-4 w-4 shrink-0" />
               <span className="flex-1">知识库</span>
-              {knowledgeBases.length > 0 || prdArchiveDir ? (
+              {knowledgeBases.length > 0 || prdArchiveDir || requirementStorageDir ? (
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
               ) : null}
             </button>
@@ -2078,6 +2099,96 @@ export function SettingsModal({
                   </div>
                 </div>
 
+                <section
+                  aria-labelledby="requirement-storage-heading"
+                  className={`overflow-hidden rounded-2xl border bg-white ${
+                    requirementStoragePrompt && !requirementStorageDir
+                      ? "border-amber-400 ring-2 ring-amber-200"
+                      : "border-black/[0.08]"
+                  }`}
+                >
+                  <div className="flex items-center gap-3 border-b border-black/[0.06] px-5 py-4">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-black/[0.08] bg-[#fafafa] text-[#18181b]">
+                      <FolderOpen className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <h3 id="requirement-storage-heading" className="text-sm font-semibold text-[#18181b]">
+                        需求本地存放目录
+                      </h3>
+                      <p className="mt-0.5 text-xs text-[#71717a]">
+                        挂起和完结前需设置此目录。<code>已完结/</code> 保存 PRD，<code>已挂起/</code> 按需求保存文档、流程图、原型和进度快照。保存目录后会自动同步历史记录。
+                      </p>
+                    </div>
+                  </div>
+                  {requirementStoragePrompt && !requirementStorageDir && (
+                    <p id="requirement-storage-prompt" role="alert" className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950">
+                      {requirementStoragePrompt}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+                    <div className="min-w-0 flex-1 rounded-xl border border-black/[0.07] bg-[#fafafa] px-3.5 py-2.5 font-mono text-xs text-[#18181b]">
+                      {requirementStorageDir ? (
+                        <span className="break-all">{requirementStorageDir}</span>
+                      ) : (
+                        <span className="font-sans text-[#a1a1aa]">暂未选择需求本地存放目录</span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        ref={requirementStorageButton}
+                        aria-describedby={requirementStoragePrompt && !requirementStorageDir ? "requirement-storage-prompt" : undefined}
+                        disabled={Boolean(savingDirTarget)}
+                        onClick={() => setFolderPickerTarget("requirementStorageDir")}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
+                      >
+                        {savingDirTarget === "requirementStorageDir" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        )}
+                        <span>{savingDirTarget === "requirementStorageDir"
+                          ? "正在保存…"
+                          : requirementStorageDir ? "更换目录" : "选择目录"}</span>
+                      </button>
+                      {requirementStorageDir && (
+                        <button
+                          type="button"
+                          disabled={Boolean(savingDirTarget)}
+                          onClick={() => void handleSaveDir("requirementStorageDir", "")}
+                          className="inline-flex items-center gap-1 rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs text-[#52525b] transition hover:bg-[#f4f4f5] disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>清除</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {requirementStorageSync && (
+                    <div className={`mx-5 mb-5 rounded-xl border px-3.5 py-2 text-xs ${
+                      requirementStorageSync.failures.length
+                        ? "border-amber-200 bg-amber-50 text-amber-950"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    }`}>
+                      <p role="status">
+                        目录已保存。已自动同步 {requirementStorageSync.suspended} 条挂起需求、{requirementStorageSync.completed} 条已完结文档。
+                      </p>
+                      {requirementStorageSync.failures.length > 0 && (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer">
+                            {requirementStorageSync.failures.length} 项同步失败，可重新选择此目录重试
+                          </summary>
+                          <ul className="mt-2 list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">
+                            {requirementStorageSync.failures.map(({ id, title, error }) => (
+                              <li key={id ?? title}>「{title}」{error}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  )}
+                </section>
+
                 {localKbError && (
                   <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700">
                     {localKbError}
@@ -2131,11 +2242,13 @@ export function SettingsModal({
         title={
           folderPickerTarget === "prdArchiveDir"
             ? "选择 PRD 沉淀目录"
-            : "选择本地知识库目录"
+            : folderPickerTarget === "requirementStorageDir"
+              ? "选择需求本地存放目录"
+              : "选择本地知识库目录"
         }
         initialPath={
-          folderPickerTarget === "prdArchiveDir"
-            ? prdArchiveDir
+          folderPickerTarget && folderPickerTarget !== "localKnowledgeDir"
+            ? config[folderPickerTarget]
             : kbLocation || localKnowledgeDir
         }
         onSelect={(selectedPath) => {

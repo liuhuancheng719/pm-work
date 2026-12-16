@@ -130,6 +130,7 @@ export interface WorkbenchConfig {
   knowledgeBases?: KnowledgeBaseItem[];
   localKnowledgeDir?: string;
   prdArchiveDir?: string;
+  requirementStorageDir?: string;
   selectedAgentId?: AgentCliId | "";
   agentPreferences?: Partial<Record<AgentCliId, AgentPreference>>;
 }
@@ -152,6 +153,7 @@ export interface PublicWorkbenchConfig {
   knowledgeBases: KnowledgeBaseItem[];
   localKnowledgeDir: string;
   prdArchiveDir: string;
+  requirementStorageDir: string;
   selectedAgentId: AgentCliId | "";
   agentReady: boolean;
 }
@@ -246,6 +248,13 @@ export interface PrdHistoryMeta {
   title: string;
   createdAt: string;
   updatedAt: string;
+  completed?: boolean;
+}
+
+export interface RequirementStorageSyncResult {
+  suspended: number;
+  completed: number;
+  failures: { id?: string; title: string; error: string }[];
 }
 
 export interface PrdHistoryRecord extends PrdHistoryMeta {

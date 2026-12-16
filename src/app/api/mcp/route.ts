@@ -22,6 +22,7 @@ function buildPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
     knowledgeBases: config.knowledgeBases ?? [],
     localKnowledgeDir: config.localKnowledgeDir?.trim() || "",
     prdArchiveDir: config.prdArchiveDir?.trim() || "",
+    requirementStorageDir: config.requirementStorageDir?.trim() || "",
     selectedAgentId,
     agentReady: isAgentInstalled(selectedAgentId),
   };

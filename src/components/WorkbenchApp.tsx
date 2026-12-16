@@ -69,6 +69,7 @@ import type {
   PublicWorkbenchConfig,
   RequirementPoolMeta,
   RequirementPoolRecord,
+  RequirementStorageSyncResult,
   WorkflowState,
   WorkflowStep,
 } from "@/types/workbench";
@@ -153,6 +154,7 @@ export function WorkbenchApp() {
     knowledgeBases: [],
     localKnowledgeDir: "",
     prdArchiveDir: "",
+    requirementStorageDir: "",
     selectedAgentId: "",
     agentReady: false,
   });
@@ -168,11 +170,20 @@ export function WorkbenchApp() {
   }, [configLoaded, config.intakeEnabled, workspaceMode]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
+  const [showRequirementStorageGuide, setShowRequirementStorageGuide] = useState(false);
+  const [requirementStoragePrompt, setRequirementStoragePrompt] = useState("");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
-  function openSettings(tab: SettingsTab = "agents") {
+  function openSettings(tab: SettingsTab = "agents", storagePrompt = "") {
     setSettingsTab(tab);
+    setRequirementStoragePrompt(storagePrompt);
     setSettingsOpen(true);
+  }
+
+  function requireRequirementStorage(action: "挂起" | "完结") {
+    if (config.requirementStorageDir.trim()) return true;
+    openSettings("local-kb", `请先设置「需求本地存放目录」，再${action}需求。`);
+    return false;
   }
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<PrdHistoryMeta[]>([]);
@@ -419,6 +430,7 @@ export function WorkbenchApp() {
               ...cfg,
               mcpServers: Array.isArray(cfg.mcpServers) ? cfg.mcpServers : [],
             });
+            setShowRequirementStorageGuide(true);
           }
         }
         if (historyRes.ok) {
@@ -767,14 +779,16 @@ export function WorkbenchApp() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    const json = (await res.json()) as PublicWorkbenchConfig & { error?: string };
+    const { requirementStorageSync, error, ...updated } = (await res.json()) as
+      PublicWorkbenchConfig & { error?: string; requirementStorageSync?: RequirementStorageSyncResult };
     if (!res.ok) {
-      throw new Error(json.error || "保存配置失败");
+      throw new Error(error || "保存配置失败");
     }
-    setConfig(json);
+    setConfig(updated);
     if (patch.localKnowledgeDir !== undefined) {
       setState((prev) => ({ ...prev, localKnowledgeMatchResult: null }));
     }
+    return requirementStorageSync;
   }
 
   async function handleSaveMcpServer(payload: {
@@ -1332,8 +1346,9 @@ export function WorkbenchApp() {
     flowchartMermaid?: string;
     version: number;
     trackSaveStatus?: boolean;
-  }): Promise<boolean> {
-    if (!params.prdMarkdown.trim()) return false;
+    completed?: boolean;
+  }): Promise<PrdHistoryMeta | null> {
+    if (!params.prdMarkdown.trim()) return null;
     if (params.trackSaveStatus) {
       setPrdSaveStatus("saving");
     }
@@ -1366,17 +1381,18 @@ export function WorkbenchApp() {
           title: resolvedTitle,
           prdMarkdown: params.prdMarkdown,
           markers: markersToSave,
+          completed: params.completed,
         }),
       });
       if (!res.ok) {
         if (params.trackSaveStatus) setPrdSaveStatus("dirty");
-        return false;
+        return null;
       }
       const json = (await res.json()) as { meta?: PrdHistoryMeta; isNew?: boolean };
       const savedMeta = json.meta;
       if (!savedMeta) {
         if (params.trackSaveStatus) setPrdSaveStatus("dirty");
-        return false;
+        return null;
       }
 
       setHistoryItems((prev) => [
@@ -1401,10 +1417,10 @@ export function WorkbenchApp() {
           setPrdSaveStatus("saved");
         }
       }
-      return true;
+      return savedMeta;
     } catch {
       if (params.trackSaveStatus) setPrdSaveStatus("dirty");
-      return false;
+      return null;
     }
   }
 
@@ -1794,7 +1810,7 @@ export function WorkbenchApp() {
     void saveServerWorkbenchDraft(snapshot, DEFAULT_TITLE, fingerprint);
   }
 
-  async function suspendCurrentStateToPool(): Promise<RequirementPoolMeta> {
+  async function suspendCurrentStateToPool() {
     const resolvedTitle = resolveRequirementTitle(
       state.title,
       state.requirement,
@@ -1811,7 +1827,12 @@ export function WorkbenchApp() {
         unlockedSteps,
       }),
     });
-    const json = (await res.json()) as { meta?: RequirementPoolMeta; error?: string };
+    const json = (await res.json()) as {
+      meta?: RequirementPoolMeta;
+      archivePath?: string;
+      archiveWarning?: string;
+      error?: string;
+    };
     if (!res.ok || !json.meta) {
       throw new Error(json.error || "挂起需求失败");
     }
@@ -1822,17 +1843,23 @@ export function WorkbenchApp() {
       savedMeta,
       ...prev.filter((item) => item.id !== savedMeta.id),
     ]);
-    return savedMeta;
+    const archiveNote = json.archiveWarning
+      ? `，⚠️ ${json.archiveWarning}`
+      : json.archivePath
+        ? "，已保存至「已挂起」"
+        : "";
+    return { title: savedMeta.title, archiveNote };
   }
 
   async function handleSuspendCurrent() {
     if (!hasUnsavedWork || busy) return;
+    if (!requireRequirementStorage("挂起")) return;
     setBusy("pool-suspend");
     setNotice(null);
     try {
       const saved = await suspendCurrentStateToPool();
       performResetWorkbench();
-      showInfo(`已将「${saved.title}」挂起至需求池`);
+      showInfo(`已将「${saved.title}」挂起至需求池${saved.archiveNote}`);
     } catch (err) {
       showError(err);
     } finally {
@@ -1842,6 +1869,7 @@ export function WorkbenchApp() {
 
   async function handleCompleteCurrent() {
     if (!hasUnsavedWork || busy) return;
+    if (!requireRequirementStorage("完结")) return;
     setBusy("complete");
     setNotice(null);
     try {
@@ -1854,57 +1882,61 @@ export function WorkbenchApp() {
 
       // 1. Sync latest PRD into history if generated
       if (state.prdMarkdown.trim()) {
-        const historyKey = `${state.historyId}::${completedTitle}::${state.prdMarkdown}`;
-        if (!(state.historyId && historyKey === lastSyncedHistoryRef.current)) {
-          const saved = await savePrdToHistory({
-            id: state.historyId || undefined,
-            title: state.title,
-            requirement: state.requirement,
-            prdMarkdown: state.prdMarkdown,
-            markers: availableMarkers,
-            flowchartMermaid: state.flowchartMermaid,
-            version: screenshotUploadVersion.current,
-            trackSaveStatus: true,
-          });
-          if (!saved) {
-            throw new Error("保存 PRD 到历史记录失败，请稍后重试");
-          }
+        const saved = await savePrdToHistory({
+          id: state.historyId || undefined,
+          title: state.title,
+          requirement: state.requirement,
+          prdMarkdown: state.prdMarkdown,
+          markers: availableMarkers,
+          flowchartMermaid: state.flowchartMermaid,
+          version: screenshotUploadVersion.current,
+          trackSaveStatus: true,
+          completed: true,
+        });
+        if (!saved) {
+          throw new Error("保存 PRD 到历史记录失败，请稍后重试");
         }
         doneNotes.push("已存历史记录");
 
-        // 2. Auto-archive PRD to local knowledge base if enabled & configured
+        // 2. Save each configured PRD copy independently.
         const archiveDir = config.prdArchiveDir.trim();
         const shouldArchive =
           Boolean(archiveDir) && (state.archivePrdOnComplete ?? true);
-        if (shouldArchive) {
-          const archiveTitle =
-            state.title.trim() ||
-            resolveRequirementTitle("", state.requirement, state.prdMarkdown);
-          const archiveKey = `${archiveDir}::${archiveTitle}::${state.prdMarkdown}`;
-          if (lastArchivedPrdRef.current === archiveKey) {
-            doneNotes.push("已沉淀到知识库");
-          } else {
-            const res = await fetch("/api/workflow/prd/archive", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                title: archiveTitle,
-                prdMarkdown: state.prdMarkdown,
-              }),
-            });
-            const json = (await res.json().catch(() => null)) as {
-              fileName?: string;
-              error?: string;
-            } | null;
-            if (!res.ok) {
-              throw new Error(json?.error || "PRD 自动沉淀到知识库失败");
-            }
-            lastArchivedPrdRef.current = archiveKey;
-            doneNotes.push(
-              json?.fileName ? `已沉淀 ${json.fileName}` : "已沉淀到知识库"
-            );
+        const archiveTitle =
+          state.title.trim() ||
+          resolveRequirementTitle("", state.requirement, state.prdMarkdown);
+        const storePrd = async () => {
+          const res = await fetch("/api/workflow/prd/store", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ historyId: saved.id }),
+          });
+          if (!res.ok) {
+            const json = (await res.json().catch(() => null)) as { error?: string } | null;
+            throw new Error(json?.error || "保存至「已完结」失败");
           }
+          return "已保存至「已完结」";
+        };
+        const archivePrd = async () => {
+          const archiveKey = `${archiveDir}::${archiveTitle}::${state.prdMarkdown}`;
+          if (lastArchivedPrdRef.current === archiveKey) return "已沉淀到知识库";
+          const res = await fetch("/api/workflow/prd/archive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: archiveTitle, prdMarkdown: state.prdMarkdown }),
+          });
+          const json = (await res.json().catch(() => null)) as { fileName?: string; error?: string } | null;
+          if (!res.ok) throw new Error(json?.error || "PRD 自动沉淀到知识库失败");
+          lastArchivedPrdRef.current = archiveKey;
+          return json?.fileName ? `已沉淀 ${json.fileName}` : "已沉淀到知识库";
+        };
+        const saves = await Promise.allSettled(shouldArchive ? [storePrd(), archivePrd()] : [storePrd()]);
+        const errors: string[] = [];
+        for (const save of saves) {
+          if (save.status === "fulfilled") doneNotes.push(save.value);
+          else errors.push(save.reason instanceof Error ? save.reason.message : String(save.reason));
         }
+        if (errors.length > 0) throw new Error(errors.join("；"));
       }
 
       // 3. Remove from requirement pool if loaded from pool
@@ -1940,13 +1972,14 @@ export function WorkbenchApp() {
     mode: "direct" | "suspend-first" | "overwrite",
     fromIntake = false
   ) {
+    if (mode === "suspend-first" && hasUnsavedWork && !requireRequirementStorage("挂起")) return;
     setBusy("pool-load");
     setNotice(null);
     try {
-      let suspendedTitle = "";
+      let suspended = "";
       if (mode === "suspend-first" && hasUnsavedWork) {
         const saved = await suspendCurrentStateToPool();
-        suspendedTitle = saved.title;
+        suspended = `已先挂起「${saved.title}」${saved.archiveNote}。`;
       }
 
       const res = await fetch(`/api/pool/${encodeURIComponent(target.id)}`);
@@ -2021,8 +2054,7 @@ export function WorkbenchApp() {
       setPoolOpen(false);
       setLoadConflict(null);
       switchWorkspace("workbench");
-      const prefix = suspendedTitle ? `已先挂起「${suspendedTitle}」，` : "";
-      showInfo(prefix + (fromIntake
+      showInfo(suspended + (fromIntake
         ? `已载入「${record.title}」到步骤一 · 需求澄清`
         : `已读取需求「${record.title}」`));
     } catch (err) {
@@ -2101,12 +2133,13 @@ export function WorkbenchApp() {
 
   async function handleSuspendAndReset() {
     if (!hasUnsavedWork || busy) return;
+    if (!requireRequirementStorage("挂起")) return;
     setBusy("pool-suspend");
     setNotice(null);
     try {
       const saved = await suspendCurrentStateToPool();
       performResetWorkbench();
-      showInfo(`已先挂起「${saved.title}」至需求池，并新建需求`);
+      showInfo(`已先挂起「${saved.title}」至需求池${saved.archiveNote}。已新建需求`);
     } catch (err) {
       setConfirmResetOpen(false);
       showError(err);
@@ -2222,7 +2255,13 @@ export function WorkbenchApp() {
                 type="button"
                 onClick={() => void handleSuspendCurrent()}
                 disabled={!configLoaded || agentLocked || !hasUnsavedWork || Boolean(busy)}
-                title={hasUnsavedWork ? "挂起当前需求至需求池" : "当前暂无可挂起的内容"}
+                title={
+                  hasUnsavedWork
+                    ? config.requirementStorageDir.trim()
+                      ? "挂起至需求池，并在需求本地存放目录的「已挂起」下保存"
+                      : "挂起前需设置需求本地存放目录"
+                    : "当前暂无可挂起的内容"
+                }
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/90 bg-white/75 px-3 text-xs font-semibold text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45 lg:flex-none"
               >
                 {busy === "pool-suspend" ? (
@@ -2240,11 +2279,11 @@ export function WorkbenchApp() {
                 title={
                   !hasUnsavedWork
                     ? "当前暂无可完结的需求"
-                    : state.prdMarkdown.trim() &&
-                        Boolean(config.prdArchiveDir.trim()) &&
-                        (state.archivePrdOnComplete ?? true)
-                      ? "完结当前需求（自动保存历史并沉淀 PRD 到知识库），进入下一个需求"
-                      : "完结当前需求，进入下一个需求"
+                    : !config.requirementStorageDir.trim()
+                      ? "完结前需设置需求本地存放目录"
+                      : state.prdMarkdown.trim()
+                        ? "完结当前需求，将最终 PRD 保存至需求本地存放目录的「已完结」"
+                        : "完结当前需求，进入下一个需求"
                 }
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-emerald-200/90 bg-emerald-50/85 px-3 text-xs font-semibold text-emerald-800 shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-emerald-100/80 disabled:cursor-not-allowed disabled:border-white/90 disabled:bg-white/75 disabled:text-[#18181b] disabled:opacity-45 lg:flex-none"
               >
@@ -2340,6 +2379,34 @@ export function WorkbenchApp() {
               </span>
             </div>
           </div>
+        )}
+
+        {configLoaded && !inIntake && showRequirementStorageGuide && !config.requirementStorageDir.trim() && (
+          <section
+            aria-labelledby="requirement-storage-guide-title"
+            className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+          >
+            <div>
+              <h2 id="requirement-storage-guide-title" className="font-semibold">设置需求本地存放目录</h2>
+              <p className="mt-1">设置后即可挂起和完结需求，并将历史记录同步到本地。</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRequirementStorageGuide(false)}
+                className="mac-btn-secondary px-3 py-2"
+              >
+                稍后设置
+              </button>
+              <button
+                type="button"
+                onClick={() => openSettings("local-kb", "请选择用于保存挂起需求和已完结 PRD 的目录。")}
+                className="mac-btn-primary px-3 py-2"
+              >
+                前往设置
+              </button>
+            </div>
+          </section>
         )}
 
         {notice && (
@@ -2716,6 +2783,7 @@ export function WorkbenchApp() {
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
+        requirementStoragePrompt={requirementStoragePrompt}
         returnLabel={inIntake ? "返回接单台" : "返回工作台"}
         config={config}
         onClose={() => setSettingsOpen(false)}
@@ -2743,7 +2811,7 @@ export function WorkbenchApp() {
           });
           if (res.ok) {
             const updated = (await res.json()) as PublicWorkbenchConfig;
-            setConfig(updated);
+            setConfig((prev) => ({ ...prev, lastSeenAppVersion: updated.lastSeenAppVersion }));
           }
         }}
       />
@@ -2765,7 +2833,7 @@ export function WorkbenchApp() {
 
       {/* Requirement Pool Modal */}
       <RequirementPoolModal
-        open={poolOpen}
+        open={poolOpen && !settingsOpen}
         items={poolItems}
         loadingList={loadingPool}
         activePoolId={state.poolId}
@@ -2830,7 +2898,7 @@ export function WorkbenchApp() {
       )}
 
       {/* Reset Confirmation Modal */}
-      {(confirmResetOpen || loadConflict) && (
+      {!settingsOpen && (confirmResetOpen || loadConflict) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
           onClick={() => {

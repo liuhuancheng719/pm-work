@@ -44,6 +44,7 @@ export const POST = withApiLogging("knowledge/connect", async (req: Request) => 
       knowledgeBases: current.knowledgeBases ?? [],
       localKnowledgeDir: current.localKnowledgeDir?.trim() || "",
       prdArchiveDir: current.prdArchiveDir?.trim() || "",
+      requirementStorageDir: current.requirementStorageDir?.trim() || "",
       selectedAgentId,
       agentReady: isAgentInstalled(selectedAgentId),
     };
@@ -75,6 +76,7 @@ export const DELETE = withApiLogging("knowledge/disconnect", async () => {
     knowledgeBases: current.knowledgeBases ?? [],
     localKnowledgeDir: current.localKnowledgeDir?.trim() || "",
     prdArchiveDir: current.prdArchiveDir?.trim() || "",
+    requirementStorageDir: current.requirementStorageDir?.trim() || "",
     selectedAgentId,
     agentReady: isAgentInstalled(selectedAgentId),
   };
