@@ -22,7 +22,7 @@ import TableRow from "@tiptap/extension-table-row";
 import TableHeader from "@tiptap/extension-table-header";
 import TableCell from "@tiptap/extension-table-cell";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Braces, Eye, GitBranch, Image as ImageIcon, Trash2 } from "lucide-react";
+import { Braces, Eye, GitBranch, Image as ImageIcon, Minus, Plus, Trash2 } from "lucide-react";
 import type { AvailableMarker } from "@/types/workbench";
 import { isPrdImage, isPrdLink, markdownToPrdHtml, prdDocumentToMarkdown } from "@/lib/prd-editor-markdown";
 import { CommandList, PrdToolbar, getInsertCommands } from "./PrdToolbar";
@@ -43,6 +43,7 @@ export interface PrdPreviewProps {
   onCommit?: (nextMarkdown: string) => void;
   focusRequest?: PrdFocusRequest | null;
   onFocusHandled?: (matched: boolean) => void;
+  onFullscreenChange?: (fullscreen: boolean) => void;
 }
 
 const ImageContext = createContext<{
@@ -180,19 +181,22 @@ function getSlashQuery(editor: Editor | null, editable: boolean) {
 
 export function PrdPreview({
   markdown, markers, onPreviewImage, editable = false, onChange, onCommit,
-  focusRequest = null, onFocusHandled,
+  focusRequest = null, onFocusHandled, onFullscreenChange,
 }: PrdPreviewProps) {
   const canEdit = Boolean(editable && onChange);
   const source = useRef({ current: markdown, original: markdown, canonical: "", committed: markdown });
   const root = useRef<HTMLElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
   const slashPopup = useRef<HTMLDivElement>(null);
   const handledFocus = useRef<number | null>(null);
   const highlight = useRef<{ element: HTMLElement; timer: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [tableBarPos, setTableBarPos] = useState<{ top: number; left: number } | null>(null);
 
   useEffect(() => {
+    onFullscreenChange?.(fullscreen);
     if (!fullscreen) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -200,8 +204,11 @@ export function PrdPreview({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullscreen]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      onFullscreenChange?.(false);
+    };
+  }, [fullscreen, onFullscreenChange]);
 
   const editor = useEditor({
     extensions,
@@ -231,6 +238,42 @@ export function PrdPreview({
     editor.setEditable(canEdit, false);
     editor.view.dom.setAttribute("aria-readonly", String(!canEdit));
   }, [editor, canEdit]);
+
+  const inTable = Boolean(editor && canEdit && editor.isActive("table"));
+
+  useEffect(() => {
+    if (!editor || !inTable) {
+      setTableBarPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const container = scrollBodyRef.current;
+      if (!container) return;
+      const domAtPos = editor.view.domAtPos(editor.state.selection.from);
+      const rawNode = domAtPos.node;
+      const el = rawNode instanceof HTMLElement ? rawNode : rawNode.parentElement;
+      const tableEl = el?.closest(".tableWrapper, table");
+      if (!tableEl) {
+        setTableBarPos(null);
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const tableRect = tableEl.getBoundingClientRect();
+      setTableBarPos({
+        top: Math.max(6, tableRect.top - containerRect.top + container.scrollTop - 38),
+        left: Math.max(8, tableRect.left - containerRect.left + container.scrollLeft),
+      });
+    };
+    updatePosition();
+    editor.on("selectionUpdate", updatePosition);
+    editor.on("update", updatePosition);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      editor.off("selectionUpdate", updatePosition);
+      editor.off("update", updatePosition);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [editor, inTable]);
 
   useEffect(() => {
     if (!editor || markdown === source.current.current) return;
@@ -383,7 +426,80 @@ export function PrdPreview({
             onToggleFullscreen={() => setFullscreen((prev) => !prev)}
           />
         )}
-      <div className={styles.scrollBody}>
+      <div ref={scrollBodyRef} className={styles.scrollBody}>
+        {inTable && tableBarPos && editor && (
+          <div
+            className={styles.floatingTableBar}
+            style={{ top: tableBarPos.top, left: tableBarPos.left }}
+            role="toolbar"
+            aria-label="表格行列操作"
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <button
+              type="button"
+              className={styles.tool}
+              title="在上方插入行"
+              onClick={() => editor.chain().focus().addRowBefore().run()}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>上行</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              title="在下方插入行"
+              onClick={() => editor.chain().focus().addRowAfter().run()}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>下行</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              title="在左侧插入列"
+              onClick={() => editor.chain().focus().addColumnBefore().run()}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>左列</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              title="在右侧插入列"
+              onClick={() => editor.chain().focus().addColumnAfter().run()}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>右列</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              title="删除当前行"
+              onClick={() => editor.chain().focus().deleteRow().run()}
+            >
+              <Minus size={13} aria-hidden="true" />
+              <span>删行</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              title="删除当前列"
+              onClick={() => editor.chain().focus().deleteColumn().run()}
+            >
+              <Minus size={13} aria-hidden="true" />
+              <span>删列</span>
+            </button>
+            <button
+              type="button"
+              className={styles.tool}
+              data-danger="true"
+              title="删除整个表格"
+              onClick={() => editor.chain().focus().deleteTable().run()}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         <div className={styles.document}>
           <ImageContext.Provider value={markerContext}>
             <EditorContent editor={editor} className={styles.content} />

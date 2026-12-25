@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileUp,
   FolderOpen,
   GitBranch,
   Headset,
@@ -33,6 +34,7 @@ import {
 } from "lucide-react";
 import { AgentLogo } from "@/components/AgentLogos";
 import { AppUpdatePanel, useAppUpdateBadge } from "@/components/AppUpdatePanel";
+import { DingtalkMcpPanel } from "@/components/DingtalkMcpPanel";
 import { FolderPickerModal } from "@/components/FolderPickerModal";
 import { InboundMcpCard } from "@/components/InboundMcpCard";
 import type {
@@ -58,7 +60,7 @@ const EFFORT_LABELS: Record<AgentReasoningEffort, string> = {
   ultra: "极限",
 };
 
-export type SettingsTab = "agents" | "mcp" | "app" | "local-kb" | "helpdesk" | "inbound-mcp";
+export type SettingsTab = "agents" | "mcp" | "app" | "local-kb" | "dingtalk-mcp" | "helpdesk" | "inbound-mcp";
 
 type HelpdeskFields = Pick<PublicWorkbenchConfig,
   "helpdeskPmName" | "helpdeskPmId" | "helpdeskStatusFilter" | "helpdeskModuleFilter" | "helpdeskMcpUrl"
@@ -93,6 +95,7 @@ export interface SettingsModalProps {
   onVerifyMcpServer: (id: string) => Promise<PublicMcpServerConfig>;
   onDeleteMcpServer: (id: string) => Promise<void>;
   onKnowledgeBasesChange?: (knowledgeBases: KnowledgeBaseItem[]) => void;
+  onConfigUpdated?: (nextConfig: PublicWorkbenchConfig) => void;
   onSaveConfig: (patch: SettingsPatch) => Promise<RequirementStorageSyncResult | undefined>;
 }
 
@@ -284,6 +287,7 @@ export function SettingsModal({
   onVerifyMcpServer,
   onDeleteMcpServer,
   onKnowledgeBasesChange,
+  onConfigUpdated,
   onSaveConfig,
 }: SettingsModalProps) {
   const { mcpServers, knowledgeBases = [], localKnowledgeDir, prdArchiveDir, requirementStorageDir } = config;
@@ -850,6 +854,22 @@ export function SettingsModal({
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
               ) : null}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("dingtalk-mcp")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
+                activeTab === "dingtalk-mcp"
+                  ? "bg-black/[0.07] font-semibold text-[#18181b]"
+                  : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
+              }`}
+            >
+              <FileUp className="h-4 w-4 shrink-0" />
+              <span className="flex-1">钉钉文档</span>
+              {config.dingtalkMcp?.configured ? (
+                <span aria-label="已配置" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+              ) : null}
+            </button>
           </nav>
 
           <div className="mt-4 px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
@@ -903,6 +923,10 @@ export function SettingsModal({
               <>
                 可分别配置本地业务文档目录（辅助澄清、流程图与 PRD 编写）以及 PRD 沉淀目录（一键导出沉淀为 Markdown）。
               </>
+            ) : activeTab === "dingtalk-mcp" ? (
+              <>
+                配置钉钉文档 MCP 后，可在工作台第 4 步将最终 PRD 一键导入至钉钉在线文档。
+              </>
             ) : activeTab === "helpdesk" ? (
               "填写 Helpdesk 姓名和 API Key 即可同步你的待处理需求工单。"
             ) : activeTab === "inbound-mcp" ? (
@@ -923,7 +947,7 @@ export function SettingsModal({
               <span className="text-[#71717a]">设置</span>
               <span className="text-[#d4d4d8]">/</span>
               <span className="text-[#71717a]">
-                {activeTab === "local-kb"
+                {activeTab === "local-kb" || activeTab === "dingtalk-mcp"
                   ? "工作台"
                   : activeTab === "helpdesk" || activeTab === "inbound-mcp"
                     ? "接单台"
@@ -937,11 +961,13 @@ export function SettingsModal({
                     ? "MCP 服务"
                     : activeTab === "local-kb"
                       ? "知识库"
-                      : activeTab === "helpdesk"
-                        ? "Helpdesk"
-                        : activeTab === "inbound-mcp"
-                          ? "对外 MCP"
-                          : "应用"}
+                      : activeTab === "dingtalk-mcp"
+                        ? "钉钉文档"
+                        : activeTab === "helpdesk"
+                          ? "Helpdesk"
+                          : activeTab === "inbound-mcp"
+                            ? "对外 MCP"
+                            : "应用"}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -990,6 +1016,17 @@ export function SettingsModal({
                   }`}
                 >
                   知识库
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("dingtalk-mcp")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium ${
+                    activeTab === "dingtalk-mcp"
+                      ? "bg-white text-[#18181b] shadow-xs"
+                      : "text-[#71717a]"
+                  }`}
+                >
+                  钉钉文档
                 </button>
                 <button
                   type="button"
@@ -2201,6 +2238,11 @@ export function SettingsModal({
                   </div>
                 )}
               </div>
+            ) : activeTab === "dingtalk-mcp" ? (
+              <DingtalkMcpPanel
+                dingtalkMcp={config.dingtalkMcp}
+                onConfigUpdated={(next) => onConfigUpdated?.(next)}
+              />
             ) : activeTab === "helpdesk" ? (
               !config.intakeEnabled ? (
                 <div className="rounded-2xl border border-black/[0.08] bg-[#fafafa] p-7 text-center">

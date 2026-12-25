@@ -340,6 +340,25 @@ function parsePrdReviewRounds(
       ) {
         continue;
       }
+      const rawFixOptions = Array.isArray(rawIssue.fixOptions)
+        ? rawIssue.fixOptions
+            .filter(
+              (opt): opt is Record<string, unknown> =>
+                isRecord(opt) &&
+                typeof opt.id === "string" &&
+                typeof opt.label === "string" &&
+                typeof opt.replacement === "string"
+            )
+            .map((opt) => ({
+              id: opt.id as string,
+              label: opt.label as string,
+              ...(typeof opt.rationale === "string" ? { rationale: opt.rationale } : {}),
+              ...(opt.recommended === true ? { recommended: true } : {}),
+              mode: (opt.mode === "append" ? "append" : "replace") as "replace" | "append",
+              ...(typeof opt.targetText === "string" ? { targetText: opt.targetText } : {}),
+              replacement: opt.replacement as string,
+            }))
+        : undefined;
       issues.push({
         id: rawIssue.id,
         severity: asReviewSeverity(rawIssue.severity),
@@ -348,6 +367,8 @@ function parsePrdReviewRounds(
         issue: rawIssue.issue,
         suggestion: typeof rawIssue.suggestion === "string" ? rawIssue.suggestion : "",
         resolved: typeof rawIssue.resolved === "boolean" ? rawIssue.resolved : false,
+        ...(rawFixOptions && rawFixOptions.length > 0 ? { fixOptions: rawFixOptions } : {}),
+        ...(typeof rawIssue.appliedFixId === "string" ? { appliedFixId: rawIssue.appliedFixId } : {}),
       });
     }
     const chainMetrics = isRecord(rawRound.chainMetrics)

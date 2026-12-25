@@ -38,6 +38,11 @@ import { Step3Prototype } from "@/components/steps/Step3Prototype";
 import { Step4Prd } from "@/components/steps/Step4Prd";
 import { renderMermaidToPngDataUrl } from "@/lib/mermaid-export";
 import {
+  exportPrdMarkdownWithInlineImages,
+  preparePrdForDingtalkImport,
+} from "@/lib/prd-markdown-export";
+import { applyPrdFixLocally } from "@/lib/prd-review-helpers";
+import {
   MAX_PROTOTYPE_IMAGE_BYTES,
   MAX_PROTOTYPE_IMAGES,
   MAX_PROTOTYPE_TOTAL_BYTES,
@@ -62,7 +67,9 @@ import type {
   AvailableMarker,
   ClarificationAnswer,
   CodeMatchItem,
+  PrdFixOption,
   PrdHistoryMeta,
+  PrdReviewIssue,
   PromptField,
   PrototypeCaptureItem,
   PublicMcpServerConfig,
@@ -217,7 +224,16 @@ export function WorkbenchApp() {
     outputChars: number;
   } | null>(null);
   const [notice, setNotice] = useState<{ type: "info" | "error"; text: string } | null>(null);
+  const [noticeSeconds, setNoticeSeconds] = useState(5);
   const [copiedPrd, setCopiedPrd] = useState(false);
+  const [importingDingtalk, setImportingDingtalk] = useState(false);
+  const [dingtalkImportResult, setDingtalkImportResult] = useState<{
+    ok: boolean;
+    message: string;
+    url?: string;
+    pendingAttachments?: Array<{ label: string; path: string; location: string }>;
+    warnings?: string[];
+  } | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
     title: string;
@@ -225,8 +241,36 @@ export function WorkbenchApp() {
   } | null>(null);
   const [listening, setListening] = useState<PromptField | null>(null);
   const [expandedModule, setExpandedModule] = useState<string | null>(null);
+  const [applyingGateIssueId, setApplyingGateIssueId] = useState<string | null>(null);
+  const [generatingGateOptionsIssueId, setGeneratingGateOptionsIssueId] = useState<string | null>(
+    null
+  );
+  const [gateFixUndoMap, setGateFixUndoMap] = useState<
+    Record<
+      string,
+      {
+        roundNumber: number;
+        prevMarkdown: string;
+        nextMarkdown: string;
+        originalText?: string;
+        insertedText?: string;
+      }
+    >
+  >({});
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!notice || notice.type === "error") return;
+    setNoticeSeconds(5);
+    let seconds = 5;
+    const timer = setInterval(() => {
+      seconds -= 1;
+      setNoticeSeconds(seconds);
+      if (seconds === 0) setNotice(null);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [notice]);
 
   const clarification = state.clarification;
   const rounds = clarification?.rounds ?? [];
@@ -1657,12 +1701,359 @@ export function WorkbenchApp() {
     }));
   }
 
-  const handleReviewPrd = () => runPrdAudit("standard");
-  const handleGateReviewPrd = () => runPrdAudit("gate");
-  const handleToggleReviewIssueResolved = (roundNumber: number, issueId: string) =>
-    toggleAuditIssueResolved("prdReviewRounds", roundNumber, issueId);
+  const handleGateReviewPrd = () => {
+    setGateFixUndoMap({});
+    void runPrdAudit("gate");
+  };
   const handleToggleGateIssueResolved = (roundNumber: number, issueId: string) =>
     toggleAuditIssueResolved("prdGateRounds", roundNumber, issueId);
+
+  function markGateIssueApplied(
+    roundNumber: number,
+    issueId: string,
+    appliedOption: PrdFixOption,
+    attachIfMissing = false
+  ) {
+    setState((prev) => ({
+      ...prev,
+      prdGateRounds: (prev.prdGateRounds ?? []).map((round) =>
+        round.round !== roundNumber
+          ? round
+          : {
+              ...round,
+              issues: round.issues.map((item) => {
+                if (item.id !== issueId) return item;
+                const existingOptions = item.fixOptions ?? [];
+                const hasOpt = existingOptions.some((o) => o.id === appliedOption.id);
+                const nextOptions =
+                  attachIfMissing && !hasOpt
+                    ? [...existingOptions, appliedOption]
+                    : item.fixOptions;
+                return {
+                  ...item,
+                  resolved: true,
+                  appliedFixId: appliedOption.id,
+                  ...(nextOptions ? { fixOptions: nextOptions } : {}),
+                };
+              }),
+            }
+      ),
+    }));
+  }
+
+  async function handleGenerateGateFixOptions(
+    roundNumber: number,
+    issue: PrdReviewIssue
+  ) {
+    if (
+      !state.prdMarkdown.trim() ||
+      busy ||
+      applyingGateIssueId ||
+      generatingGateOptionsIssueId
+    ) {
+      return;
+    }
+
+    setGeneratingGateOptionsIssueId(issue.id);
+    setNotice(null);
+    try {
+      const currentPrd = state.prdMarkdown;
+      const requestTitle = resolveRequirementTitle(
+        state.title,
+        state.requirement,
+        currentPrd
+      );
+      const res = await fetch("/api/workflow/prd/fix-options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: requestTitle,
+          prdMarkdown: currentPrd,
+          issue: {
+            id: issue.id,
+            section: issue.section,
+            anchorText: issue.anchorText,
+            issue: issue.issue,
+            suggestion: issue.suggestion,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "生成处理方案失败");
+      }
+      const fixOptions = Array.isArray(json.fixOptions)
+        ? (json.fixOptions as PrdFixOption[])
+        : [];
+      if (fixOptions.length === 0) {
+        throw new Error("未生成有效的处理方案，请重试");
+      }
+      setState((prev) => ({
+        ...prev,
+        prdGateRounds: (prev.prdGateRounds ?? []).map((round) =>
+          round.round !== roundNumber
+            ? round
+            : {
+                ...round,
+                issues: round.issues.map((item) =>
+                  item.id === issue.id ? { ...item, fixOptions } : item
+                ),
+              }
+        ),
+      }));
+      setNotice({
+        type: "info",
+        text: `已为该问题生成 ${fixOptions.length} 个处理方案卡片，请审阅后选择其一应用。`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setGeneratingGateOptionsIssueId(null);
+    }
+  }
+
+  async function handleApplyGateFix(
+    roundNumber: number,
+    issue: PrdReviewIssue,
+    option: PrdFixOption
+  ) {
+    if (
+      !state.prdMarkdown.trim() ||
+      busy ||
+      applyingGateIssueId ||
+      generatingGateOptionsIssueId
+    ) {
+      return;
+    }
+
+    const currentPrd = state.prdMarkdown;
+
+    // 1. Fast path: apply selected fixOption locally with zero wait
+    const localResult = applyPrdFixLocally(currentPrd, issue, option);
+    if (localResult.ok && localResult.nextMarkdown !== currentPrd) {
+      setState((prev) => ({ ...prev, prdMarkdown: localResult.nextMarkdown }));
+      setPrdSaveStatus("dirty");
+      handleSavePrdNow(localResult.nextMarkdown);
+      markGateIssueApplied(roundNumber, issue.id, option);
+      setGateFixUndoMap((prev) => ({
+        ...prev,
+        [issue.id]: {
+          roundNumber,
+          prevMarkdown: currentPrd,
+          nextMarkdown: localResult.nextMarkdown,
+          originalText:
+            option.mode === "replace" ? localResult.matchedText : undefined,
+          insertedText:
+            option.mode === "append"
+              ? `\n${option.replacement.trim()}`
+              : option.replacement.trim(),
+        },
+      }));
+      setNotice({
+        type: "info",
+        text: `已按你选择的「${option.label}」改写 PRD 正文，可随时撤销。`,
+      });
+      return;
+    }
+
+    // 2. Fallback path: anchorText drifted -> ask AI to place the EXACT chosen option accurately
+    setApplyingGateIssueId(issue.id);
+    setNotice(null);
+    try {
+      const requestTitle = resolveRequirementTitle(
+        state.title,
+        state.requirement,
+        currentPrd
+      );
+      const res = await fetch("/api/workflow/prd/apply-fix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: requestTitle,
+          prdMarkdown: currentPrd,
+          issue: {
+            id: issue.id,
+            section: issue.section,
+            anchorText: issue.anchorText,
+            issue: issue.issue,
+            suggestion: issue.suggestion,
+          },
+          option,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "按所选方案改写正文失败");
+      }
+
+      const nextMarkdown =
+        typeof json.nextMarkdown === "string" ? json.nextMarkdown : "";
+      const appliedOption = (json.appliedOption as PrdFixOption | undefined) ?? option;
+      if (!nextMarkdown) {
+        throw new Error("未收到有效的修复结果，请重试");
+      }
+
+      setState((prev) => ({ ...prev, prdMarkdown: nextMarkdown }));
+      setPrdSaveStatus("dirty");
+      handleSavePrdNow(nextMarkdown);
+      markGateIssueApplied(roundNumber, issue.id, appliedOption, false);
+      setGateFixUndoMap((prev) => ({
+        ...prev,
+        [issue.id]: {
+          roundNumber,
+          prevMarkdown: currentPrd,
+          nextMarkdown,
+          originalText:
+            appliedOption.mode === "replace" ? appliedOption.targetText : undefined,
+          insertedText:
+            appliedOption.mode === "append"
+              ? `\n${appliedOption.replacement.trim()}`
+              : appliedOption.replacement.trim(),
+        },
+      }));
+      setNotice({
+        type: "info",
+        text: `已按你选择的「${appliedOption.label}」精准落盘，可随时撤销。`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setApplyingGateIssueId(null);
+    }
+  }
+
+  async function handleApplyCustomGateFix(
+    roundNumber: number,
+    issue: PrdReviewIssue,
+    instruction: string
+  ) {
+    const trimmed = instruction.trim();
+    if (
+      !trimmed ||
+      !state.prdMarkdown.trim() ||
+      busy ||
+      applyingGateIssueId ||
+      generatingGateOptionsIssueId
+    ) {
+      return;
+    }
+
+    const currentPrd = state.prdMarkdown;
+    setApplyingGateIssueId(issue.id);
+    setNotice(null);
+    try {
+      const requestTitle = resolveRequirementTitle(
+        state.title,
+        state.requirement,
+        currentPrd
+      );
+      const res = await fetch("/api/workflow/prd/apply-fix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: requestTitle,
+          prdMarkdown: currentPrd,
+          issue: {
+            id: issue.id,
+            section: issue.section,
+            anchorText: issue.anchorText,
+            issue: issue.issue,
+            suggestion: issue.suggestion,
+          },
+          customInstruction: trimmed,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "按自定义要求修改正文失败");
+      }
+
+      const nextMarkdown =
+        typeof json.nextMarkdown === "string" ? json.nextMarkdown : "";
+      const appliedOption = json.appliedOption as PrdFixOption | undefined;
+      if (!nextMarkdown || !appliedOption) {
+        throw new Error("未收到有效的修改结果，请重试");
+      }
+
+      setState((prev) => ({ ...prev, prdMarkdown: nextMarkdown }));
+      setPrdSaveStatus("dirty");
+      handleSavePrdNow(nextMarkdown);
+      markGateIssueApplied(roundNumber, issue.id, appliedOption, true);
+      setGateFixUndoMap((prev) => ({
+        ...prev,
+        [issue.id]: {
+          roundNumber,
+          prevMarkdown: currentPrd,
+          nextMarkdown,
+          originalText:
+            appliedOption.mode === "replace" ? appliedOption.targetText : undefined,
+          insertedText:
+            appliedOption.mode === "append"
+              ? `\n${appliedOption.replacement.trim()}`
+              : appliedOption.replacement.trim(),
+        },
+      }));
+      setNotice({
+        type: "info",
+        text: `已按你的自定义要求改写 PRD 正文，可随时撤销。`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setApplyingGateIssueId(null);
+    }
+  }
+
+  function handleUndoGateFix(roundNumber: number, issueId: string) {
+    const snap = gateFixUndoMap[issueId];
+    if (!snap) return;
+
+    let restoredMarkdown: string | null = null;
+    if (state.prdMarkdown === snap.nextMarkdown) {
+      restoredMarkdown = snap.prevMarkdown;
+    } else if (snap.insertedText && state.prdMarkdown.includes(snap.insertedText)) {
+      restoredMarkdown = state.prdMarkdown.replace(
+        snap.insertedText,
+        snap.originalText ?? ""
+      );
+    }
+
+    if (restoredMarkdown === null) {
+      setNotice({
+        type: "error",
+        text: "正文在采纳后又发生了其他改动，无法自动撤销该条修改，请点击「定位修改」手动调整。",
+      });
+      return;
+    }
+
+    setState((prev) => ({
+      ...prev,
+      prdMarkdown: restoredMarkdown,
+      prdGateRounds: (prev.prdGateRounds ?? []).map((round) =>
+        round.round !== roundNumber
+          ? round
+          : {
+              ...round,
+              issues: round.issues.map((item) =>
+                item.id === issueId
+                  ? { ...item, resolved: false, appliedFixId: undefined }
+                  : item
+              ),
+            }
+      ),
+    }));
+    setPrdSaveStatus("dirty");
+    handleSavePrdNow(restoredMarkdown);
+    setGateFixUndoMap((prev) => {
+      const next = { ...prev };
+      delete next[issueId];
+      return next;
+    });
+    setNotice({
+      type: "info",
+      text: "已撤销该条修改并恢复 PRD 原文。",
+    });
+  }
 
   function enterStep3() {
     unlockStep(3);
@@ -1793,14 +2184,71 @@ export function WorkbenchApp() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function downloadPrd() {
+  async function downloadPrd() {
     const exportTitle = resolveRequirementTitle(
       state.title,
       state.requirement,
       state.prdMarkdown
     );
-    const file = new Blob([state.prdMarkdown], { type: "text/markdown;charset=utf-8" });
+    const markdown = await exportPrdMarkdownWithInlineImages(state.prdMarkdown, availableMarkers);
+    const file = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
     downloadFile(file, `${exportTitle}.md`);
+  }
+
+  async function handleImportDingtalk() {
+    if (!config.dingtalkMcp?.configured) {
+      setSettingsTab("dingtalk-mcp");
+      setSettingsOpen(true);
+      return;
+    }
+    const exportTitle = resolveRequirementTitle(
+      state.title,
+      state.requirement,
+      state.prdMarkdown
+    );
+    setImportingDingtalk(true);
+    setDingtalkImportResult(null);
+    try {
+      const prepared = await preparePrdForDingtalkImport(state.prdMarkdown, availableMarkers);
+      if (!prepared.markdown) {
+        setDingtalkImportResult({ ok: false, message: "当前没有可导入的 PRD 内容" });
+        return;
+      }
+      const res = await fetch("/api/workflow/prd/dingtalk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: exportTitle,
+          markdown: prepared.markdown,
+          images: prepared.images,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        url?: string;
+        message?: string;
+        pendingAttachments?: Array<{ label: string; path: string; location: string }>;
+        warnings?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || "导入钉钉文档失败");
+      }
+      setDingtalkImportResult({
+        ok: true,
+        message: json.message || "已导入至钉钉文档",
+        url: json.url || undefined,
+        pendingAttachments: json.pendingAttachments,
+        warnings: json.warnings,
+      });
+    } catch (err) {
+      setDingtalkImportResult({
+        ok: false,
+        message: err instanceof Error ? err.message : "导入钉钉文档失败",
+      });
+    } finally {
+      setImportingDingtalk(false);
+    }
   }
 
   function persistPoolSnapshot(snapshot: WorkflowState) {
@@ -2421,13 +2869,17 @@ export function WorkbenchApp() {
             style={{ boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)" }}
           >
             <span className="min-w-0 [overflow-wrap:anywhere]">{notice.text}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="mac-btn-subtle px-3 py-1"
-            >
-              关闭
-            </button>
+            {notice.type === "error" ? (
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="mac-btn-subtle px-3 py-1"
+              >
+                关闭
+              </button>
+            ) : (
+              <span className="shrink-0 text-xs text-[#71717a]">{noticeSeconds}s 后消失</span>
+            )}
           </div>
         )}
 
@@ -2757,6 +3209,11 @@ export function WorkbenchApp() {
                 onCopyPrd={() => void copyPrd()}
                 onDownloadMd={downloadPrd}
                 onDownloadWord={() => void downloadPrdWord()}
+                dingtalkMcpConfigured={Boolean(config.dingtalkMcp?.configured)}
+                importingDingtalk={importingDingtalk}
+                dingtalkImportResult={dingtalkImportResult}
+                onImportDingtalk={() => void handleImportDingtalk()}
+                onDismissDingtalkResult={() => setDingtalkImportResult(null)}
                 archiveOnComplete={
                   Boolean(config.prdArchiveDir.trim()) &&
                   (state.archivePrdOnComplete ?? true)
@@ -2766,12 +3223,22 @@ export function WorkbenchApp() {
                 onOpenMarkerPreview={(marker) => void handleOpenMarkerPreview(marker)}
                 prdSaveStatus={prdSaveStatus}
                 onSavePrdNow={handleSavePrdNow}
-                prdReviewRounds={state.prdReviewRounds ?? []}
-                onReviewPrd={() => void handleReviewPrd()}
-                onToggleReviewIssueResolved={handleToggleReviewIssueResolved}
                 prdGateRounds={state.prdGateRounds ?? []}
                 onGateReviewPrd={() => void handleGateReviewPrd()}
                 onToggleGateIssueResolved={handleToggleGateIssueResolved}
+                applyingGateIssueId={applyingGateIssueId}
+                generatingOptionsIssueId={generatingGateOptionsIssueId}
+                undoableGateIssueIds={new Set(Object.keys(gateFixUndoMap))}
+                onGenerateGateFixOptions={(roundNumber, issue) =>
+                  void handleGenerateGateFixOptions(roundNumber, issue)
+                }
+                onApplyGateFix={(roundNumber, issue, option) =>
+                  void handleApplyGateFix(roundNumber, issue, option)
+                }
+                onApplyCustomGateFix={(roundNumber, issue, instruction) =>
+                  void handleApplyCustomGateFix(roundNumber, issue, instruction)
+                }
+                onUndoGateFix={handleUndoGateFix}
               />
             )}
               </>
@@ -2797,6 +3264,7 @@ export function WorkbenchApp() {
           setConfig((prev) => ({ ...prev, knowledgeBases }));
           setState((prev) => ({ ...prev, localKnowledgeMatchResult: null }));
         }}
+        onConfigUpdated={(nextConfig) => setConfig(nextConfig)}
         onSaveConfig={handleSaveConfig}
       />
 

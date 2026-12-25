@@ -238,7 +238,7 @@ export async function httpRpcRequest(
   }
 }
 
-interface McpSessionHandle {
+export interface McpSessionHandle {
   listTools: () => Promise<McpToolInfo[]>;
   callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   close: () => void;
@@ -413,7 +413,7 @@ async function openStdioSession(
   };
 }
 
-async function openMcpSession(config: {
+export async function openMcpSession(config: {
   transport: McpTransportType;
   url?: string;
   headers?: Record<string, string>;
@@ -445,7 +445,7 @@ export async function verifyMcpConnection(parsed: ParsedMcpConfig): Promise<{
   }
 }
 
-function extractToolResultText(result: unknown): string {
+export function extractToolResultText(result: unknown): string {
   if (!result || typeof result !== "object") return "";
   const rec = result as { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
   if (Array.isArray(rec.content)) {

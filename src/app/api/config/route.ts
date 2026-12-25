@@ -6,7 +6,7 @@ import { withApiLogging } from "@/lib/logger";
 import { getPrdHistoryRecord, listPrdHistory } from "@/lib/prd-history";
 import { syncSuspendedRequirements } from "@/lib/requirement-pool";
 import { storeCompletedRequirement } from "@/lib/requirement-storage";
-import { maskApiKey, readConfig, toPublicHelpdeskConfig, toPublicMcpServer, updateConfig } from "@/lib/storage";
+import { maskApiKey, readConfig, toPublicDingtalkMcp, toPublicHelpdeskConfig, toPublicMcpServer, updateConfig } from "@/lib/storage";
 import type { PublicWorkbenchConfig, RequirementStorageSyncResult, WorkbenchConfig } from "@/types/workbench";
 
 function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
@@ -18,6 +18,7 @@ function toPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
   return {
     ...toPublicHelpdeskConfig(config),
     mcpServers,
+    dingtalkMcp: toPublicDingtalkMcp(config.dingtalkMcp),
     knowledgeConnected: connected,
     knowledgeSpaceId: spaceId,
     knowledgeApiKeyMasked: key ? maskApiKey(key) : "",

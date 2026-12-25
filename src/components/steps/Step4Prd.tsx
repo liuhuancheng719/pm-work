@@ -9,8 +9,10 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileText,
+  FileUp,
   GitBranch,
   Image as ImageIcon,
   ImagePlus,
@@ -25,6 +27,7 @@ import { PrdPreview, type PrdFocusRequest } from "@/components/PrdPreview";
 import { PrdReviewPanel } from "@/components/PrdReviewPanel";
 import type {
   AvailableMarker,
+  PrdFixOption,
   PrdReviewIssue,
   PrdReviewRound,
 } from "@/types/workbench";
@@ -43,18 +46,37 @@ export interface Step4PrdProps {
   onCopyPrd: () => void;
   onDownloadMd: () => void;
   onDownloadWord: () => void;
+  dingtalkMcpConfigured?: boolean;
+  importingDingtalk?: boolean;
+  dingtalkImportResult?: {
+    ok: boolean;
+    message: string;
+    url?: string;
+    pendingAttachments?: Array<{ label: string; path: string; location: string }>;
+    warnings?: string[];
+  } | null;
+  onImportDingtalk?: () => void;
+  onDismissDingtalkResult?: () => void;
   archiveOnComplete?: boolean;
   onToggleArchiveOnComplete?: (next: boolean) => void;
   prdArchiveDir?: string;
   onOpenMarkerPreview: (marker: AvailableMarker) => void;
   prdSaveStatus?: "idle" | "dirty" | "saving" | "saved";
   onSavePrdNow?: (overrideMarkdown?: string) => void;
-  prdReviewRounds?: PrdReviewRound[];
-  onReviewPrd?: () => void;
-  onToggleReviewIssueResolved?: (roundNumber: number, issueId: string) => void;
   prdGateRounds?: PrdReviewRound[];
   onGateReviewPrd?: () => void;
   onToggleGateIssueResolved?: (roundNumber: number, issueId: string) => void;
+  applyingGateIssueId?: string | null;
+  generatingOptionsIssueId?: string | null;
+  undoableGateIssueIds?: Set<string>;
+  onGenerateGateFixOptions?: (roundNumber: number, issue: PrdReviewIssue) => void;
+  onApplyGateFix?: (roundNumber: number, issue: PrdReviewIssue, option: PrdFixOption) => void;
+  onApplyCustomGateFix?: (
+    roundNumber: number,
+    issue: PrdReviewIssue,
+    instruction: string
+  ) => void;
+  onUndoGateFix?: (roundNumber: number, issueId: string) => void;
 }
 
 type PrdViewMode = "preview" | "source";
@@ -85,20 +107,30 @@ export function Step4Prd({
   onCopyPrd,
   onDownloadMd,
   onDownloadWord,
+  dingtalkMcpConfigured = false,
+  importingDingtalk = false,
+  dingtalkImportResult = null,
+  onImportDingtalk,
+  onDismissDingtalkResult,
   archiveOnComplete = false,
   onToggleArchiveOnComplete,
   prdArchiveDir = "",
   onOpenMarkerPreview,
   prdSaveStatus = "idle",
   onSavePrdNow,
-  prdReviewRounds = [],
-  onReviewPrd,
-  onToggleReviewIssueResolved,
   prdGateRounds = [],
   onGateReviewPrd,
   onToggleGateIssueResolved,
+  applyingGateIssueId = null,
+  generatingOptionsIssueId = null,
+  undoableGateIssueIds,
+  onGenerateGateFixOptions,
+  onApplyGateFix,
+  onApplyCustomGateFix,
+  onUndoGateFix,
 }: Step4PrdProps) {
   const [viewMode, setViewMode] = useState<PrdViewMode>("preview");
+  const [previewFullscreen, setPreviewFullscreen] = useState(false);
   const [markersOpen, setMarkersOpen] = useState(false);
   const [justInsertedId, setJustInsertedId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<PrdFocusRequest | null>(null);
@@ -115,7 +147,6 @@ export function Step4Prd({
   const hasPrd = Boolean(prdMarkdown.trim());
   const isExpanded = expandedModule === "step4-editor";
   const isGenerating = busy === "prd";
-  const isReviewing = busy === "prd-review";
   const isGateReviewing = busy === "prd-gate-review";
   const isExportingWord = busy === "prd-word";
 
@@ -278,6 +309,11 @@ export function Step4Prd({
         /* Generated state: single-page preview/editor + instant Word export */
         <section
           onPointerMove={handleCardLightMove}
+          style={
+            previewFullscreen
+              ? { backdropFilter: "none", WebkitBackdropFilter: "none", zIndex: 60 }
+              : undefined
+          }
           className={`mac-card ambra-light-card flex min-w-0 flex-col p-4 sm:p-6 ${
             isExpanded ? "ambra-expand-enter min-h-[76vh]" : ""
           }`}
@@ -339,38 +375,6 @@ export function Step4Prd({
                   <Check className="h-3.5 w-3.5" />
                   已保存
                 </span>
-              )}
-
-              {onReviewPrd && prdReviewRounds.length === 0 && (
-                <div className="group/review-tip relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (prdSaveStatus === "dirty") onSavePrdNow?.();
-                      onReviewPrd();
-                    }}
-                    disabled={!hasPrd || Boolean(busy)}
-                    aria-describedby="prd-ai-review-tooltip"
-                    className="mac-btn-secondary h-8 px-3"
-                  >
-                    {isReviewing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#18181b]" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-[#18181b]" />
-                    )}
-                    {isReviewing ? "AI 审查中…" : "AI 审查"}
-                  </button>
-                  <div
-                    id="prd-ai-review-tooltip"
-                    role="tooltip"
-                    className="pointer-events-none absolute right-0 top-full z-40 mt-2 w-64 rounded-xl border border-white/10 bg-[#18181b] px-3 py-2.5 text-left text-[11px] leading-relaxed text-white opacity-0 shadow-[0_12px_32px_rgba(15,23,42,0.28)] transition duration-150 group-hover/review-tip:opacity-100 group-focus-within/review-tip:opacity-100"
-                  >
-                    <p className="font-semibold text-white">AI 审查 · 支持多轮核对</p>
-                    <p className="mt-1 text-white/80">
-                      按编写规范检查当前 PRD 并给出定位修改建议；改完后可继续点击发起新一轮核对，直至通过。
-                    </p>
-                  </div>
-                </div>
               )}
 
               {onGateReviewPrd && prdGateRounds.length === 0 && (
@@ -470,8 +474,94 @@ export function Step4Prd({
                 <Download className="h-3.5 w-3.5 text-[#18181b]" />
                 导出 .md
               </button>
+
+              {onImportDingtalk && (
+                <button
+                  type="button"
+                  onClick={onImportDingtalk}
+                  disabled={!hasPrd || Boolean(busy) || importingDingtalk}
+                  title={
+                    dingtalkMcpConfigured
+                      ? "通过已配置的钉钉文档 MCP 将最终 PRD 导入至钉钉"
+                      : "尚未配置钉钉文档 MCP，点击前往设置"
+                  }
+                  className="mac-btn-secondary h-8 px-3"
+                >
+                  {importingDingtalk ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#18181b]" />
+                  ) : (
+                    <FileUp className="h-3.5 w-3.5 text-[#18181b]" />
+                  )}
+                  {importingDingtalk ? "正在导入钉钉…" : "导入钉钉"}
+                </button>
+              )}
             </div>
           </div>
+
+          {dingtalkImportResult && (
+            <div
+              className={`mt-3 rounded-[10px] border px-3.5 py-2 text-xs ${
+                dingtalkImportResult.ok
+                  ? "border-emerald-200 bg-emerald-50/90 text-emerald-800"
+                  : "border-red-200 bg-red-50/90 text-red-700"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 flex-1 break-words">
+                  {dingtalkImportResult.ok ? "已上传成功" : dingtalkImportResult.message}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {dingtalkImportResult.url && (
+                    <a
+                      href={dingtalkImportResult.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 transition hover:bg-emerald-50"
+                    >
+                      打开钉钉文档
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                  {onDismissDingtalkResult && (
+                    <button
+                      type="button"
+                      onClick={onDismissDingtalkResult}
+                      className="text-[11px] opacity-70 transition hover:opacity-100"
+                    >
+                      关闭
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {dingtalkImportResult.pendingAttachments &&
+                dingtalkImportResult.pendingAttachments.length > 0 && (
+                  <div className="mt-2 border-t border-emerald-200/70 pt-2 text-[11px] text-emerald-900">
+                    <div className="font-medium">
+                      待手动拖入附件清单（已转为纯文本并在对应位置预留空段）：
+                    </div>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      {dingtalkImportResult.pendingAttachments.map((att, idx) => (
+                        <li key={`${att.path}-${idx}`}>
+                          <span className="font-medium">{att.label}</span>
+                          <span className="opacity-75">
+                            （路径：{att.path} · 位置：{att.location}）
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+              {dingtalkImportResult.warnings && dingtalkImportResult.warnings.length > 0 && (
+                <div className="mt-1.5 border-t border-emerald-200/70 pt-1.5 text-[11px] text-amber-800">
+                  {dingtalkImportResult.warnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Collapsible image markers manager bar (entire row clickable) */}
           {availableMarkers.length > 0 && (
@@ -603,26 +693,6 @@ export function Step4Prd({
             </div>
           )}
 
-          {/* Multi-round PRD standard review panel */}
-          {onReviewPrd && (
-            <PrdReviewPanel
-              variant="standard"
-              rounds={prdReviewRounds}
-              isReviewing={isReviewing}
-              disabled={!hasPrd || Boolean(busy)}
-              activeIssueId={activeIssueId}
-              locateNotice={locateNotice}
-              onRunReview={() => {
-                if (prdSaveStatus === "dirty") onSavePrdNow?.();
-                onReviewPrd();
-              }}
-              onLocateIssue={handleLocateIssue}
-              onToggleIssueResolved={(roundNumber, issueId) =>
-                onToggleReviewIssueResolved?.(roundNumber, issueId)
-              }
-            />
-          )}
-
           {/* Multi-round PRD chain gate review panel (/prd-chain-review) */}
           {onGateReviewPrd && (
             <PrdReviewPanel
@@ -632,6 +702,9 @@ export function Step4Prd({
               disabled={!hasPrd || Boolean(busy)}
               activeIssueId={activeIssueId}
               locateNotice={locateNotice}
+              applyingIssueId={applyingGateIssueId}
+              generatingOptionsIssueId={generatingOptionsIssueId}
+              undoableIssueIds={undoableGateIssueIds}
               onRunReview={() => {
                 if (prdSaveStatus === "dirty") onSavePrdNow?.();
                 onGateReviewPrd();
@@ -640,11 +713,18 @@ export function Step4Prd({
               onToggleIssueResolved={(roundNumber, issueId) =>
                 onToggleGateIssueResolved?.(roundNumber, issueId)
               }
+              onGenerateFixOptions={onGenerateGateFixOptions}
+              onApplyFix={onApplyGateFix}
+              onApplyCustomFix={onApplyCustomGateFix}
+              onUndoFix={onUndoGateFix}
             />
           )}
 
           {/* Body: Rich Preview or Markdown Source */}
-          <div className="mt-4 flex-1">
+          <div
+            className="mt-4 flex-1"
+            style={previewFullscreen ? { zIndex: 50 } : undefined}
+          >
             {viewMode === "preview" ? (
               <div
                 className={`flex flex-col overflow-hidden rounded-2xl border border-black/[0.08] bg-white/85 shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] ${
@@ -660,6 +740,7 @@ export function Step4Prd({
                   onCommit={(nextMarkdown) => onSavePrdNow?.(nextMarkdown)}
                   focusRequest={focusRequest}
                   onFocusHandled={handleFocusHandled}
+                  onFullscreenChange={setPreviewFullscreen}
                 />
               </div>
             ) : (

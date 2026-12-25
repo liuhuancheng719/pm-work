@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { PrdPreview } from "@/components/PrdPreview";
+import { exportPrdMarkdownWithInlineImages } from "@/lib/prd-markdown-export";
 import type { PrdHistoryMeta, PrdHistoryRecord } from "@/types/workbench";
 
 export interface PrdHistoryModalProps {
@@ -244,9 +245,10 @@ export function PrdHistoryModal({
     }
   }
 
-  function handleDownloadMd() {
+  async function handleDownloadMd() {
     if (!activeRecord) return;
-    const file = new Blob([draftMarkdown], {
+    const markdown = await exportPrdMarkdownWithInlineImages(draftMarkdown, activeRecord.markers);
+    const file = new Blob([markdown], {
       type: "text/markdown;charset=utf-8",
     });
     const url = URL.createObjectURL(file);

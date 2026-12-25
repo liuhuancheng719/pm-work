@@ -11,8 +11,10 @@ import type {
   AgentCliId,
   AgentPreference,
   AgentReasoningEffort,
+  DingtalkMcpConfig,
   KnowledgeBaseItem,
   McpServerConfig,
+  PublicDingtalkMcpConfig,
   PublicMcpServerConfig,
   WorkbenchConfig,
 } from "@/types/workbench";
@@ -154,6 +156,84 @@ export function toPublicMcpServer(server: McpServerConfig): PublicMcpServerConfi
   };
 }
 
+function maskEndpointUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (/key|token|secret|auth|sign|password/i.test(key)) {
+        parsed.searchParams.set(key, "***");
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function normalizeDingtalkMcp(value: unknown): DingtalkMcpConfig | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const transport =
+    rec.transport === "stdio" ? "stdio" : rec.transport === "http" ? "http" : null;
+  if (!transport) return null;
+
+  const url = typeof rec.url === "string" ? rec.url.trim() : undefined;
+  const command = typeof rec.command === "string" ? rec.command.trim() : undefined;
+  if (transport === "http" && !url) return null;
+  if (transport === "stdio" && !command) return null;
+
+  const args = Array.isArray(rec.args)
+    ? rec.args.filter((a): a is string => typeof a === "string")
+    : undefined;
+  const toolNames = Array.isArray(rec.toolNames)
+    ? rec.toolNames.filter((t): t is string => typeof t === "string").slice(0, 200)
+    : [];
+  const toolCount =
+    typeof rec.toolCount === "number" && Number.isFinite(rec.toolCount)
+      ? Math.max(0, Math.floor(rec.toolCount))
+      : toolNames.length;
+  const toolName =
+    typeof rec.toolName === "string" ? rec.toolName.trim().slice(0, 120) : "";
+  const targetParentId =
+    typeof rec.targetParentId === "string" ? rec.targetParentId.trim().slice(0, 200) : "";
+
+  return {
+    rawConfig: typeof rec.rawConfig === "string" ? rec.rawConfig : "",
+    transport,
+    url: transport === "http" ? url : undefined,
+    headers: transport === "http" ? normalizeStringRecord(rec.headers) : undefined,
+    command: transport === "stdio" ? command : undefined,
+    args: transport === "stdio" ? args : undefined,
+    env: transport === "stdio" ? normalizeStringRecord(rec.env) : undefined,
+    toolName,
+    toolNames,
+    toolCount,
+    targetParentId,
+    connectedAt: typeof rec.connectedAt === "string" ? rec.connectedAt : "",
+  };
+}
+
+export function toPublicDingtalkMcp(
+  config: DingtalkMcpConfig | null | undefined
+): PublicDingtalkMcpConfig | null {
+  const normalized = normalizeDingtalkMcp(config);
+  if (!normalized) return null;
+  const endpointSummary =
+    normalized.transport === "http"
+      ? maskEndpointUrl(normalized.url || "")
+      : [normalized.command, ...(normalized.args ?? [])].filter(Boolean).join(" ");
+  return {
+    configured: true,
+    transport: normalized.transport,
+    endpointSummary,
+    toolName: normalized.toolName || "",
+    toolNames: normalized.toolNames ?? [],
+    toolCount: normalized.toolCount ?? normalized.toolNames?.length ?? 0,
+    targetParentId: normalized.targetParentId || "",
+    connectedAt: normalized.connectedAt || "",
+  };
+}
+
 const DATA_DIR = getWorkbenchDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 
@@ -216,6 +296,7 @@ function createDefaultConfig(): WorkbenchConfig {
     ...normalizeHelpdeskConfig({}),
     recentCodeDirs: [],
     mcpServers: [],
+    dingtalkMcp: null,
     inboundMcpEnabled: true,
     inboundMcpToken: "",
     knowledgeSpaceId: "",
@@ -350,6 +431,7 @@ export async function readConfig(): Promise<WorkbenchConfig> {
       ...normalizeHelpdeskConfig(record),
       recentCodeDirs: normalizeRecentCodeDirs(record.recentCodeDirs),
       mcpServers,
+      dingtalkMcp: normalizeDingtalkMcp(record.dingtalkMcp),
       inboundMcpEnabled:
         typeof record.inboundMcpEnabled === "boolean" ? record.inboundMcpEnabled : true,
       inboundMcpToken:
@@ -385,6 +467,7 @@ export async function writeConfig(config: WorkbenchConfig): Promise<void> {
     ...normalizeHelpdeskConfig(config),
     recentCodeDirs: normalizeRecentCodeDirs(config.recentCodeDirs),
     mcpServers: normalizeMcpServers(config.mcpServers),
+    dingtalkMcp: normalizeDingtalkMcp(config.dingtalkMcp),
     inboundMcpEnabled:
       typeof config.inboundMcpEnabled === "boolean" ? config.inboundMcpEnabled : true,
     inboundMcpToken:

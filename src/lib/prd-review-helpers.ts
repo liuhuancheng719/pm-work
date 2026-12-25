@@ -1,11 +1,32 @@
 import type {
   PrdChainMetrics,
+  PrdFixMode,
+  PrdFixOption,
   PrdReviewIssue,
   PrdReviewRound,
   PrdReviewSeverity,
 } from "@/types/workbench";
 
 export const MAX_PRD_REVIEW_CHARS = 60_000;
+
+/**
+ * Strips raw base64 image payloads before sending PRD text to LLM review so
+ * embedded screenshots never blow up the 60k-char review window.
+ */
+export function stripInlineBase64Images(markdown: string): string {
+  const withoutMdDataUrl = markdown.replace(
+    /!\[([^\]]*)\]\(\s*<?data:image\/[a-z0-9.+-]+;base64,[^)\s>]+>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/gi,
+    (_, alt: string) => `[已内嵌图片：${(alt || "配图").trim()}]`
+  );
+  return withoutMdDataUrl.replace(
+    /<img\b[^>]*\bsrc\s*=\s*(?:"data:image\/[^"]*"|'data:image\/[^']*'|data:image\/[^\s>]+)[^>]*>/gi,
+    (tag: string) => {
+      const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+      const label = (altMatch?.[1] ?? altMatch?.[2] ?? altMatch?.[3] ?? "配图").trim();
+      return `[已内嵌图片：${label || "配图"}]`;
+    }
+  );
+}
 
 export interface PrdReviewRequestBody {
   title?: string;
@@ -34,6 +55,178 @@ export function normalizeSeverity(value: unknown): PrdReviewSeverity {
   return "medium";
 }
 
+function normalizeFixMode(value: unknown): PrdFixMode {
+  if (typeof value === "string" && value.trim().toLowerCase() === "append") {
+    return "append";
+  }
+  return "replace";
+}
+
+export const GATE_FIX_ANNOTATION = "（适应门禁修改）";
+
+/**
+ * Ensures gate-review modified content ends with 「（适应门禁修改）」 without
+ * duplicating the tag or breaking Markdown table rows.
+ */
+export function annotateGateFixReplacement(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.includes(GATE_FIX_ANNOTATION)) return trimmed;
+
+  const lines = trimmed.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const lineTrimmed = line.trim();
+    if (!lineTrimmed || /^```/.test(lineTrimmed) || /^\|?[\s:-]+\|[\s|:-]*$/.test(lineTrimmed)) {
+      continue;
+    }
+    // Keep Markdown table syntax intact by placing the tag inside the last cell
+    if (lineTrimmed.startsWith("|") && lineTrimmed.endsWith("|")) {
+      const lastPipeIdx = line.lastIndexOf("|");
+      const beforePipe = line.slice(0, lastPipeIdx).replace(/\s+$/, "");
+      lines[i] = `${beforePipe}${GATE_FIX_ANNOTATION} |`;
+    } else {
+      lines[i] = `${line.replace(/\s+$/, "")}${GATE_FIX_ANNOTATION}`;
+    }
+    return lines.join("\n");
+  }
+  return `${trimmed}${GATE_FIX_ANNOTATION}`;
+}
+
+export function normalizeFixOptions(
+  raw: unknown,
+  issueId: string,
+  fallbackAnchor?: string
+): PrdFixOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options: PrdFixOption[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const rawReplacement =
+      typeof rec.replacement === "string" ? rec.replacement.trim() : "";
+    if (!rawReplacement) continue;
+    const replacement = annotateGateFixReplacement(rawReplacement);
+    const label =
+      typeof rec.label === "string" && rec.label.trim()
+        ? rec.label.trim()
+        : `方案 ${options.length + 1}`;
+    const rationale =
+      typeof rec.rationale === "string" && rec.rationale.trim()
+        ? rec.rationale.trim()
+        : undefined;
+    const targetText =
+      typeof rec.targetText === "string" && rec.targetText.trim()
+        ? rec.targetText.trim()
+        : fallbackAnchor?.trim() || undefined;
+    const mode = normalizeFixMode(rec.mode);
+    const recommended = rec.recommended === true;
+    options.push({
+      id:
+        typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim()
+          : `${issueId}-opt${options.length + 1}`,
+      label,
+      ...(rationale ? { rationale } : {}),
+      ...(recommended ? { recommended: true } : {}),
+      mode,
+      ...(targetText ? { targetText } : {}),
+      replacement,
+    });
+    if (options.length >= 3) break;
+  }
+  if (options.length === 0) return undefined;
+  if (!options.some((opt) => opt.recommended)) {
+    options[0].recommended = true;
+  }
+  return options;
+}
+
+export interface LocalPatchResult {
+  ok: boolean;
+  nextMarkdown: string;
+  matchedText?: string;
+}
+
+function stripLightMarkdown(text: string): string {
+  return text
+    .replace(/[`*_~]/g, "")
+    .replace(/^\s{0,3}#{1,6}\s+/, "")
+    .replace(/^\s*[-*+]\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findTargetRange(
+  markdown: string,
+  candidates: string[]
+): { start: number; end: number; matched: string } | null {
+  for (const rawCandidate of candidates) {
+    const candidate = rawCandidate.trim();
+    if (!candidate) continue;
+    const exactIdx = markdown.indexOf(candidate);
+    if (exactIdx !== -1) {
+      return {
+        start: exactIdx,
+        end: exactIdx + candidate.length,
+        matched: candidate,
+      };
+    }
+  }
+
+  // Fallback: line-level normalized match so minor bold/quote/spacing diffs still work
+  const lines = markdown.split("\n");
+  for (const rawCandidate of candidates) {
+    const normCandidate = stripLightMarkdown(rawCandidate);
+    if (normCandidate.length < 6) continue;
+    let offset = 0;
+    for (const line of lines) {
+      const normLine = stripLightMarkdown(line);
+      if (normLine && normLine.includes(normCandidate)) {
+        return {
+          start: offset,
+          end: offset + line.length,
+          matched: line,
+        };
+      }
+      offset += line.length + 1;
+    }
+  }
+  return null;
+}
+
+export function applyPrdFixLocally(
+  markdown: string,
+  issue: Pick<PrdReviewIssue, "anchorText">,
+  option: Pick<PrdFixOption, "mode" | "targetText" | "replacement">
+): LocalPatchResult {
+  const replacement = annotateGateFixReplacement(option.replacement);
+  if (!replacement) {
+    return { ok: false, nextMarkdown: markdown };
+  }
+
+  const candidates = [option.targetText ?? "", issue.anchorText ?? ""].filter(
+    (s) => s.trim().length > 0
+  );
+  const found = findTargetRange(markdown, candidates);
+  if (!found) {
+    return { ok: false, nextMarkdown: markdown };
+  }
+
+  if (option.mode === "append") {
+    const lineEndIdx = markdown.indexOf("\n", found.end);
+    const insertAt = lineEndIdx === -1 ? markdown.length : lineEndIdx;
+    const prefix = "\n";
+    const nextMarkdown =
+      markdown.slice(0, insertAt) + prefix + replacement + markdown.slice(insertAt);
+    return { ok: true, nextMarkdown, matchedText: found.matched };
+  }
+
+  const nextMarkdown =
+    markdown.slice(0, found.start) + replacement + markdown.slice(found.end);
+  return { ok: true, nextMarkdown, matchedText: found.matched };
+}
+
 export function normalizeIssues(
   raw: unknown,
   roundNumber: number,
@@ -58,14 +251,17 @@ export function normalizeIssues(
         ? `${dimension} · ${rawSection}`
         : rawSection || dimension || defaultSection;
     const anchorText = typeof rec.anchorText === "string" ? rec.anchorText.trim() : "";
+    const issueId = `${idPrefix}${roundNumber}-${items.length + 1}`;
+    const fixOptions = normalizeFixOptions(rec.fixOptions, issueId, anchorText);
     items.push({
-      id: `${idPrefix}${roundNumber}-${items.length + 1}`,
+      id: issueId,
       severity: normalizeSeverity(rec.severity),
       section,
       anchorText,
       issue: issue || "此处表述需补充完善",
       suggestion: suggestion || "请按规范补充完整口径与示例。",
       resolved: false,
+      ...(fixOptions ? { fixOptions } : {}),
     });
     if (items.length >= maxIssues) break;
   }

@@ -95,6 +95,32 @@ export interface PublicMcpServerConfig {
   connectedAt: string;
 }
 
+export interface DingtalkMcpConfig {
+  rawConfig: string;
+  transport: McpTransportType;
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  toolName?: string;
+  toolNames?: string[];
+  toolCount?: number;
+  targetParentId?: string;
+  connectedAt?: string;
+}
+
+export interface PublicDingtalkMcpConfig {
+  configured: boolean;
+  transport: McpTransportType;
+  endpointSummary: string;
+  toolName: string;
+  toolNames: string[];
+  toolCount: number;
+  targetParentId: string;
+  connectedAt: string;
+}
+
 export const DEFAULT_HELPDESK_STATUS_FILTER = "复审通过,待确认";
 export const DEFAULT_HELPDESK_MCP_URL = "https://helpdesk.tcsl.com.cn/mcp";
 
@@ -120,6 +146,7 @@ export interface WorkbenchConfig {
   helpdeskMcpUrl?: string;
   recentCodeDirs: string[];
   mcpServers?: McpServerConfig[];
+  dingtalkMcp?: DingtalkMcpConfig | null;
   intakeEnabled?: boolean;
   lastSeenAppVersion?: string;
   inboundMcpEnabled?: boolean;
@@ -146,6 +173,7 @@ export interface PublicWorkbenchConfig {
   helpdeskModuleFilter: string;
   helpdeskMcpUrl: string;
   mcpServers: PublicMcpServerConfig[];
+  dingtalkMcp?: PublicDingtalkMcpConfig | null;
   knowledgeConnected: boolean;
   knowledgeSpaceId: string;
   knowledgeApiKeyMasked: string;
@@ -297,6 +325,18 @@ export interface PrdChainMetrics {
   pitfallHits?: string[];
 }
 
+export type PrdFixMode = "replace" | "append";
+
+export interface PrdFixOption {
+  id: string;
+  label: string;
+  rationale?: string;
+  recommended?: boolean;
+  mode: PrdFixMode;
+  targetText?: string;
+  replacement: string;
+}
+
 export interface PrdReviewIssue {
   id: string;
   severity: PrdReviewSeverity;
@@ -305,6 +345,8 @@ export interface PrdReviewIssue {
   issue: string;
   suggestion: string;
   resolved?: boolean;
+  fixOptions?: PrdFixOption[];
+  appliedFixId?: string;
 }
 
 export interface PrdReviewRound {

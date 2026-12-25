@@ -7,6 +7,7 @@ import {
   MAX_PRD_REVIEW_CHARS,
   normalizeIssues,
   parseReviewJsonObject,
+  stripInlineBase64Images,
   type PrdReviewRequestBody,
 } from "@/lib/prd-review-helpers";
 import type { PrdReviewRound } from "@/types/workbench";
@@ -41,10 +42,11 @@ export const POST = withApiLogging("workflow/prd/review", async (req: Request) =
 
   try {
     const body = (await req.json()) as PrdReviewRequestBody;
-    const prdMarkdown = typeof body.prdMarkdown === "string" ? body.prdMarkdown.trim() : "";
-    if (!prdMarkdown) {
+    const rawPrdMarkdown = typeof body.prdMarkdown === "string" ? body.prdMarkdown.trim() : "";
+    if (!rawPrdMarkdown) {
       return NextResponse.json({ error: "当前没有可审查的 PRD 内容" }, { status: 400 });
     }
+    const prdMarkdown = stripInlineBase64Images(rawPrdMarkdown);
 
     const previousRounds = Array.isArray(body.previousRounds) ? body.previousRounds : [];
     const nextRound = previousRounds.length + 1;

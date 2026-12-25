@@ -288,7 +288,20 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<Selection | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<{ type: "info" | "error"; text: string } | null>(null);
+  const [messageSeconds, setMessageSeconds] = useState(5);
+
+  useEffect(() => {
+    if (!message || message.type === "error") return;
+    setMessageSeconds(5);
+    let seconds = 5;
+    const timer = setInterval(() => {
+      seconds -= 1;
+      setMessageSeconds(seconds);
+      if (seconds === 0) setMessage(null);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [message]);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState("");
@@ -301,7 +314,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
   const queue = useRef(Promise.resolve());
   const acting = useRef(false);
   const [saving, setSaving] = useState(0);
-  const inform = (err: unknown) => setMessage(err instanceof Error ? err.message : "操作失败，请重试");
+  const inform = (err: unknown) => setMessage({ type: "error", text: err instanceof Error ? err.message : "操作失败，请重试" });
   const poolReceived = useRef(false);
   const mutationVersion = useRef(0);
   function applyMutation(next: IntakePoolData) {
@@ -388,7 +401,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
   }
   async function act(label: string, fn: () => Promise<void>) {
     if (acting.current) return;
-    acting.current = true; setBusy(label); setMessage("");
+    acting.current = true; setBusy(label); setMessage(null);
     try { await queue.current; await fn(); } catch (err) { inform(err); }
     finally { acting.current = false; setBusy(""); }
   }
@@ -416,7 +429,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
         if (data.ticket) {
           setSel({ id: data.ticket.id, stage: 1 });
           setDrawerOpen(true);
-          setMessage(`已创建工单 #${data.ticket.id}`);
+          setMessage({ type: "info", text: `已创建工单 #${data.ticket.id}` });
         }
       } catch (err) {
         setCreateError(err instanceof Error ? err.message : "创建失败");
@@ -427,20 +440,20 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
 
   function sync() {
     if (!helpdeskConfigured) {
-      setMessage("请先在 Helpdesk 设置中填写姓名和 API Key");
+      setMessage({ type: "error", text: "请先在 Helpdesk 设置中填写姓名和 API Key" });
       onOpenSettings("helpdesk");
       return;
     }
     void act("sync", async () => {
       const data = await post("sync", {});
-      applyMutation(data.pool); setMessage(`同步完成，新增 ${data.added ?? 0} 条工单`);
+      applyMutation(data.pool); setMessage({ type: "info", text: `同步完成，新增 ${data.added ?? 0} 条工单` });
     });
   }
   function lifecycle(id: string, status: IntakePoolStatus) {
     void act("update", async () => {
       await saveDraft(id);
       const data = await post("ticket/update", { id, pool_status: status, status_reason: "" });
-      applyMutation(data.pool); setMessage(`工单 #${id} 已移至「${filters[bucket(status)]}」`);
+      applyMutation(data.pool); setMessage({ type: "info", text: `工单 #${id} 已移至「${filters[bucket(status)]}」` });
       setSel(prev => prev?.id === id ? null : prev);
     });
   }
@@ -454,7 +467,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     if (!ticket) return;
     void act("code", async () => {
       applyMutation((await post("ticket/code-check", { id: ticket.id })).pool);
-      setMessage("代码核查已完成");
+      setMessage({ type: "info", text: "代码核查已完成" });
     });
   }
   function push() {
@@ -465,7 +478,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
       applyMutation(data.pool);
       setSel(prev => prev?.id === ticket.id ? { ...prev, stage: 3 } : prev);
       setDrawerOpen(true);
-      setMessage("已流向工作台需求池"); await onPoolMutated?.();
+      setMessage({ type: "info", text: "已流向工作台需求池" }); await onPoolMutated?.();
     });
   }
 
@@ -549,7 +562,7 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     </div>
 
     <section className={styles.desk} aria-label="接单台">
-      {message && <div role="status" className={styles.notice}>{message}<button aria-label="关闭提示" onClick={() => setMessage("")}><X size={14}/></button></div>}
+      {message && <div role={message.type === "error" ? "alert" : "status"} className={styles.notice}><span>{message.text}</span>{message.type === "error" ? <button aria-label="关闭提示" onClick={() => setMessage(null)}><X size={14}/></button> : <span className={styles.noticeCountdown}>{messageSeconds}s 后消失</span>}</div>}
     <div className={styles.viewport}>
       {visible.length ? <div className={styles.canvas}>
         <div className={styles.columns}>{stages.map((name, i) => <div key={name}><b>{i + 1}</b>{name}</div>)}</div>

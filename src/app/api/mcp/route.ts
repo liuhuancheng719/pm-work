@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { isAgentInstalled } from "@/lib/agents";
 import { withApiLogging } from "@/lib/logger";
 import { parseMcpConfigJson, verifyMcpConnection } from "@/lib/mcp-client";
-import { maskApiKey, readConfig, toPublicHelpdeskConfig, toPublicMcpServer, writeConfig } from "@/lib/storage";
+import { maskApiKey, readConfig, toPublicDingtalkMcp, toPublicHelpdeskConfig, toPublicMcpServer, writeConfig } from "@/lib/storage";
 import type { McpServerConfig, PublicWorkbenchConfig, WorkbenchConfig } from "@/types/workbench";
 
 function buildPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
@@ -15,6 +15,7 @@ function buildPublicConfig(config: WorkbenchConfig): PublicWorkbenchConfig {
   return {
     ...toPublicHelpdeskConfig(config),
     mcpServers,
+    dingtalkMcp: toPublicDingtalkMcp(config.dingtalkMcp),
     knowledgeConnected: connected,
     knowledgeSpaceId: spaceId,
     knowledgeApiKeyMasked: key ? maskApiKey(key) : "",

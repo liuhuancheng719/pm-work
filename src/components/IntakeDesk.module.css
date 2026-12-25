@@ -54,6 +54,7 @@
 .search input { width: 124px; background: transparent; color: #18181b; }
 .notice { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px; background: #f1f5f9; font-size: 12px; z-index: 4; }
 .notice button { padding: 4px; }
+.noticeCountdown { flex-shrink: 0; color: #71717a; }
 .viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: radial-gradient(#d4d4d8 1px, transparent 1px) 0 0/22px 22px, #f7f7f8; }
 .canvas { min-width: 900px; padding: 0 22px 42px; display: grid; gap: 16px; }
 .columns, .lane { display: grid; grid-template-columns: var(--grid); gap: 40px; align-items: start; padding-inline: 15px; }

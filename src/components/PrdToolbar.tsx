@@ -335,10 +335,12 @@ export function PrdToolbar({
       {inTable && (
         <div className={styles.tableTools} role="group" aria-label="表格工具">
           <span><Table2 size={14} /> 表格</span>
-          <ToolButton label="在下方添加行" icon={Plus} onClick={() => run().addRowAfter().run()}>行</ToolButton>
-          <ToolButton label="在右侧添加列" icon={Plus} onClick={() => run().addColumnAfter().run()}>列</ToolButton>
-          <ToolButton label="删除当前行" icon={Minus} onClick={() => run().deleteRow().run()}>行</ToolButton>
-          <ToolButton label="删除当前列" icon={Minus} onClick={() => run().deleteColumn().run()}>列</ToolButton>
+          <ToolButton label="在上方添加行" icon={Plus} onClick={() => run().addRowBefore().run()}>上行</ToolButton>
+          <ToolButton label="在下方添加行" icon={Plus} onClick={() => run().addRowAfter().run()}>下行</ToolButton>
+          <ToolButton label="在左侧添加列" icon={Plus} onClick={() => run().addColumnBefore().run()}>左列</ToolButton>
+          <ToolButton label="在右侧添加列" icon={Plus} onClick={() => run().addColumnAfter().run()}>右列</ToolButton>
+          <ToolButton label="删除当前行" icon={Minus} onClick={() => run().deleteRow().run()}>删行</ToolButton>
+          <ToolButton label="删除当前列" icon={Minus} onClick={() => run().deleteColumn().run()}>删列</ToolButton>
           <ToolButton label="删除表格" icon={Trash2} danger onClick={() => run().deleteTable().run()} />
         </div>
       )}
