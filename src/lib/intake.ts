@@ -356,7 +356,7 @@ export async function runIntakeClarifyNext(body: Fields) {
   const before = JSON.stringify(ticket.clarification);
   const answered = ticket.clarification.rounds.flat();
   const prompt = [
-    "你是餐饮 POS 产品经理。根据以下业务资料，每轮只问 3~4 个或更少的未决问题，每题提供 2~3 个简短选项。",
+    "你是天财商龙资深产品经理（熟悉餐饮 POS / 餐饮 8、风行供应链、吾享 CRM8 等业务线）。根据以下业务资料及所属模块语境，每轮只问 3~4 个或更少的未决问题，每题提供 2~3 个简短选项。",
     "考虑触发条件、角色、判断规则、异常和数据兼容。已回答或已跳过的问题无需再次询问。规则清晰时返回 []。",
     '只输出 JSON 数组，例如 [{"question":"如何处理？","options":["人工审核","自动通过"]}]。',
     `需求 #${ticket.id}：${ticket.title}\n来源：${ticket.source_label}｜模块：${ticket.module || ticket.product}\n${ticket.content}`,
@@ -397,10 +397,12 @@ export function pushIntakeTicketToWorkbench(body: Fields) {
       .update(JSON.stringify([ticket.id, ticket.pm_work_id || ""])).digest("hex").slice(0, 32);
     const { meta } = await upsertRequirementPoolRecord({
       id: previous ? previous.id : createId, intakeCreateId: createId,
+      intakeTicketId: ticket.id,
       title, content: requirement, source: "mcp",
       status: "pending", unlockedSteps: [1],
       snapshot: {
         ...createInitialState(), title, requirement,
+        intakeTicketId: ticket.id,
         clarification: { requirement, ...ticket.clarification },
       },
     });
@@ -409,4 +411,35 @@ export function pushIntakeTicketToWorkbench(body: Fields) {
     ticket.pool_status = "in_workbench";
     return { ticket, poolMeta: meta };
   });
+}
+
+export async function syncIntakeTicketFromWorkbench(opts: {
+  poolId?: string;
+  intakeTicketId?: string;
+  status: "in_workbench" | "suspended" | "completed";
+  prdFile?: string;
+}): Promise<boolean> {
+  const poolId = string(opts.poolId);
+  const intakeTicketId = string(opts.intakeTicketId);
+  if (!poolId && !intakeTicketId) return false;
+
+  const { matched } = await writeIntakePool(pool => {
+    const ticket = pool.tickets.find(
+      t =>
+        (intakeTicketId && t.id === intakeTicketId) ||
+        (poolId && t.pm_work_id === poolId)
+    );
+    if (!ticket || ticket.pool_status === "rejected") {
+      return { matched: false };
+    }
+    if (poolId && !ticket.pm_work_id) {
+      ticket.pm_work_id = poolId;
+    }
+    ticket.pool_status = opts.status;
+    if (opts.prdFile) {
+      ticket.prd_file = opts.prdFile;
+    }
+    return { matched: true };
+  });
+  return matched;
 }

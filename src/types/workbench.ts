@@ -277,6 +277,8 @@ export interface PrdHistoryMeta {
   createdAt: string;
   updatedAt: string;
   completed?: boolean;
+  hasSnapshot?: boolean;
+  intakeTicketId?: string;
 }
 
 export interface RequirementStorageSyncResult {
@@ -288,6 +290,8 @@ export interface RequirementStorageSyncResult {
 export interface PrdHistoryRecord extends PrdHistoryMeta {
   prdMarkdown: string;
   markers: AvailableMarker[];
+  snapshot?: WorkflowState | null;
+  unlockedSteps?: WorkflowStep[];
 }
 
 export type RequirementPoolStatus = "pending" | "suspended";
@@ -298,6 +302,7 @@ export interface RequirementPoolMeta {
   title: string;
   status: RequirementPoolStatus;
   currentStep?: WorkflowStep;
+  intakeTicketId?: string;
   contentPreview?: string;
   source?: RequirementPoolSource;
   createdAt: string;
@@ -362,6 +367,7 @@ export interface WorkflowState {
   title: string;
   historyId: string;
   poolId: string;
+  intakeTicketId?: string;
   currentStep: WorkflowStep;
 
   // Step 1: Requirement clarification

@@ -141,12 +141,15 @@ export async function renderFlowchartImageWithSkill(
     };
   }
 
-  let browser: import("playwright-core").Browser | undefined;
+  let acquired = false;
+  let context: import("playwright-core").BrowserContext | undefined;
   try {
-    const [{ chromium }, mermaidScript] = await Promise.all([
-      import("playwright-core"),
+    const { acquirePooledBrowser, releasePooledBrowser } = await import("@/lib/browser");
+    const [browser, mermaidScript] = await Promise.all([
+      acquirePooledBrowser(executablePath),
       getLocalMermaidJsContent(),
     ]);
+    acquired = true;
 
     const VIRTUAL_MERMAID_URL = "https://mermaid.local/mermaid.min.js";
     const playwrightHtml = html.replace(
@@ -154,13 +157,7 @@ export async function renderFlowchartImageWithSkill(
       VIRTUAL_MERMAID_URL
     );
 
-    browser = await chromium.launch({
-      executablePath,
-      headless: true,
-      args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-    });
-
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: { width: 1440, height: 1080 },
       deviceScaleFactor: 2,
       javaScriptEnabled: true,
@@ -244,8 +241,12 @@ export async function renderFlowchartImageWithSkill(
           : "流程图图片服务端渲染失败，已回退前端预览",
     };
   } finally {
-    if (browser) {
-      await browser.close().catch(() => {});
+    if (context) {
+      await context.close().catch(() => {});
+    }
+    if (acquired) {
+      const { releasePooledBrowser } = await import("@/lib/browser");
+      releasePooledBrowser();
     }
   }
 }

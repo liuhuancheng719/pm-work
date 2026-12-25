@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { syncIntakeTicketFromWorkbench } from "@/lib/intake";
 import { withApiLogging } from "@/lib/logger";
 import { listPrdHistory, upsertPrdHistoryRecord } from "@/lib/prd-history";
-import type { AvailableMarker } from "@/types/workbench";
+import type { AvailableMarker, WorkflowState, WorkflowStep } from "@/types/workbench";
 
 export const GET = withApiLogging("history", async () => {
   const items = await listPrdHistory();
@@ -16,6 +17,10 @@ export const POST = withApiLogging("history", async (req: Request) => {
       prdMarkdown?: string;
       markers?: AvailableMarker[];
       completed?: boolean;
+      snapshot?: WorkflowState | null;
+      unlockedSteps?: WorkflowStep[];
+      poolId?: string;
+      intakeTicketId?: string;
     };
 
     if (typeof body?.prdMarkdown !== "string" || !body.prdMarkdown.trim()) {
@@ -28,7 +33,31 @@ export const POST = withApiLogging("history", async (req: Request) => {
       prdMarkdown: body.prdMarkdown,
       markers: Array.isArray(body.markers) ? body.markers : [],
       completed: typeof body.completed === "boolean" ? body.completed : undefined,
+      snapshot:
+        body.snapshot && typeof body.snapshot === "object" && !Array.isArray(body.snapshot)
+          ? body.snapshot
+          : undefined,
+      unlockedSteps: Array.isArray(body.unlockedSteps) ? body.unlockedSteps : undefined,
+      intakeTicketId:
+        typeof body.intakeTicketId === "string"
+          ? body.intakeTicketId
+          : typeof body.snapshot?.intakeTicketId === "string"
+            ? body.snapshot.intakeTicketId
+            : undefined,
     });
+
+    if (body.completed === true) {
+      await syncIntakeTicketFromWorkbench({
+        poolId:
+          typeof body.poolId === "string"
+            ? body.poolId
+            : typeof body.snapshot?.poolId === "string"
+              ? body.snapshot.poolId
+              : undefined,
+        intakeTicketId: result.meta.intakeTicketId,
+        status: "completed",
+      }).catch(() => false);
+    }
 
     return NextResponse.json(result);
   } catch (err) {

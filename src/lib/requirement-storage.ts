@@ -30,21 +30,44 @@ async function ensureStatusDirectory(rootDir: string, statusFolder: "已完结" 
   return dir;
 }
 
+function sanitizeStorageTitle(rawTitle: string): string {
+  return rawTitle
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60)
+    .replace(/^[. ]+|[. ]+$/g, "")
+    .replace(/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?=\.|$)/i, "_$&");
+}
+
 export async function storeCompletedRequirement(
   rootDir: string,
   historyId: string,
-  prdMarkdown: string
+  prdMarkdown: string,
+  title?: string
 ) {
   if (!isValidHistoryId(historyId)) throw new Error("历史 PRD 编号无效");
   if (!prdMarkdown.trim()) throw new Error("历史 PRD 内容为空");
 
   const dir = await ensureStatusDirectory(rootDir, "已完结");
-  const fileName = `PRD-${historyId}.md`;
+  const shortHash = createHash("sha256").update(historyId).digest("hex").slice(0, 12);
+  const suffix = `--${shortHash}.md`;
+  const legacyFileName = `PRD-${historyId}.md`;
+  const safeTitle = sanitizeStorageTitle(title || "") || "未命名需求";
+  const fileName = `${safeTitle}${suffix}`;
   const filePath = path.join(dir, fileName);
   const tempPath = path.join(dir, `.pm-work-${randomUUID()}.tmp`);
   try {
     await fs.writeFile(tempPath, prdMarkdown, { encoding: "utf-8", flag: "wx" });
     await fs.rename(tempPath, filePath);
+
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name === fileName) continue;
+      if (entry.name.endsWith(suffix) || entry.name === legacyFileName) {
+        await fs.unlink(path.join(dir, entry.name)).catch(() => {});
+      }
+    }
     return { filePath, fileName };
   } finally {
     await fs.rm(tempPath, { force: true });
@@ -89,11 +112,7 @@ export async function storeSuspendedRequirement(rootDir: string, record: Require
   const suffix = `--${createHash("sha256").update(record.id).digest("hex").slice(0, 32)}`;
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const existing = entries.find((entry) => entry.isDirectory() && entry.name.endsWith(suffix));
-  const safeTitle = record.title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
-    .slice(0, 60)
-    .replace(/^[. ]+|[. ]+$/g, "")
-    .replace(/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?=\.|$)/i, "_$&");
+  const safeTitle = sanitizeStorageTitle(record.title);
   const archivePath = path.join(dir, existing?.name ?? `${safeTitle || "未命名需求"}${suffix}`);
 
   // Format older snapshots with current defaults and export the stored snapshot verbatim.

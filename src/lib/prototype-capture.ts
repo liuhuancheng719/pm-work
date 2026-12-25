@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { findBrowserExecutable } from "@/lib/browser";
+import {
+  acquirePooledBrowser,
+  findBrowserExecutable,
+  releasePooledBrowser,
+} from "@/lib/browser";
 import { logInfo, logWarn } from "@/lib/logger";
 import type { PrototypeCaptureItem } from "@/types/workbench";
 
@@ -27,16 +31,13 @@ export async function capturePrototypeStates(
     };
   }
 
-  let browser: import("playwright-core").Browser | undefined;
+  let acquired = false;
+  let context: import("playwright-core").BrowserContext | undefined;
   try {
-    const { chromium } = await import("playwright-core");
-    browser = await chromium.launch({
-      executablePath,
-      headless: true,
-      args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-    });
+    const browser = await acquirePooledBrowser(executablePath);
+    acquired = true;
 
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: VIEWPORT,
       deviceScaleFactor: 1.5,
       javaScriptEnabled: true,
@@ -255,8 +256,11 @@ export async function capturePrototypeStates(
       warning: `原型自动截屏失败（${err instanceof Error ? err.message.slice(0, 120) : "未知错误"}），仍可打开链接查看原型`,
     };
   } finally {
-    if (browser) {
-      await browser.close().catch(() => {});
+    if (context) {
+      await context.close().catch(() => {});
+    }
+    if (acquired) {
+      releasePooledBrowser();
     }
   }
 }

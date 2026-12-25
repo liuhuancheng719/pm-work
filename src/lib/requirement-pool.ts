@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { createGlobalSerialQueue, writeJsonAtomic } from "@/lib/json-store";
 import { logWarn } from "@/lib/logger";
 import { storeSuspendedRequirement } from "@/lib/requirement-storage";
 import { readConfig } from "@/lib/storage";
@@ -21,20 +22,6 @@ const VALID_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 
 async function ensurePoolDir(): Promise<void> {
   await fs.mkdir(POOL_DIR, { recursive: true });
-}
-
-async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await ensurePoolDir();
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(36)
-    .slice(2, 8)}.tmp`;
-  try {
-    await fs.writeFile(tempPath, JSON.stringify(data, null, 2), "utf-8");
-    await fs.rename(tempPath, filePath);
-  } catch (err) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw err;
-  }
 }
 
 export function isValidPoolId(id: unknown): id is string {
@@ -92,6 +79,9 @@ function normalizeMeta(value: unknown): RequirementPoolMeta | null {
   if (isWorkflowStep(raw.currentStep)) {
     meta.currentStep = raw.currentStep;
   }
+  if (typeof raw.intakeTicketId === "string" && raw.intakeTicketId.trim()) {
+    meta.intakeTicketId = raw.intakeTicketId.trim().slice(0, 80);
+  }
   if (typeof raw.contentPreview === "string" && raw.contentPreview.trim()) {
     meta.contentPreview = raw.contentPreview.trim().slice(0, 140);
   }
@@ -146,12 +136,7 @@ export async function getRequirementPoolRecord(
 }
 
 // Record and index changes must commit together with respect to other local writers.
-const poolRuntime = globalThis as typeof globalThis & { requirementPoolWrites?: Promise<void> };
-function serializePoolWrite<T>(write: () => Promise<T>) {
-  const result = (poolRuntime.requirementPoolWrites ?? Promise.resolve()).then(write);
-  poolRuntime.requirementPoolWrites = result.then(() => {}, () => {});
-  return result;
-}
+const serializePoolWrite = createGlobalSerialQueue("requirement-pool");
 
 export function syncSuspendedRequirements(rootDir: string) {
   return serializePoolWrite(async () => {
@@ -182,6 +167,7 @@ export function syncSuspendedRequirements(rootDir: string) {
 
 type PoolUpsert = {
   intakeCreateId?: string;
+  intakeTicketId?: string;
   id?: string;
   title: string;
   content?: string;
@@ -221,6 +207,15 @@ async function writePoolRecord(input: PoolUpsert): Promise<{
     : existing?.contentPreview || "";
   const source = input.source ?? existing?.source;
   const snapshot = input.snapshot ?? null;
+  const intakeTicketId =
+    (
+      input.intakeTicketId ||
+      snapshot?.intakeTicketId ||
+      existing?.intakeTicketId ||
+      ""
+    )
+      .trim()
+      .slice(0, 80) || undefined;
   const currentStep =
     snapshot && isWorkflowStep(snapshot.currentStep) ? snapshot.currentStep : undefined;
   const unlockedSteps = normalizeUnlockedSteps(input.unlockedSteps, currentStep);
@@ -230,12 +225,19 @@ async function writePoolRecord(input: PoolUpsert): Promise<{
     title: cleanTitle,
     status: input.status,
     ...(currentStep ? { currentStep } : {}),
+    ...(intakeTicketId ? { intakeTicketId } : {}),
     ...(cleanContent ? { content: cleanContent } : {}),
     ...(contentPreview ? { contentPreview } : {}),
     ...(source ? { source } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    snapshot: snapshot ? { ...snapshot, poolId: id } : null,
+    snapshot: snapshot
+      ? {
+          ...snapshot,
+          poolId: id,
+          ...(intakeTicketId ? { intakeTicketId } : {}),
+        }
+      : null,
     unlockedSteps,
   };
 
@@ -246,6 +248,7 @@ async function writePoolRecord(input: PoolUpsert): Promise<{
     title: record.title,
     status: record.status,
     ...(record.currentStep ? { currentStep: record.currentStep } : {}),
+    ...(record.intakeTicketId ? { intakeTicketId: record.intakeTicketId } : {}),
     ...(record.contentPreview ? { contentPreview: record.contentPreview } : {}),
     ...(record.source ? { source: record.source } : {}),
     createdAt: record.createdAt,

@@ -29,6 +29,8 @@ export interface AgentRunOptions {
   useOutputLastMessage?: boolean;
   /** Explicitly force a specific agent (used by Settings connectivity test) */
   agentId?: AgentCliId;
+  /** Optional abort signal to terminate the running CLI process on disconnect/cancel. */
+  signal?: AbortSignal;
   /** Optional progress callback invoked as stdout chunks arrive. */
   onProgress?: (event: AgentProgressEvent) => void;
 }
@@ -364,6 +366,7 @@ export async function generateWithAgent(
       maxBuffer: 8 * 1024 * 1024,
       env: buildAgentEnv(),
       stdinPrompt: built.stdinPrompt,
+      signal: options?.signal,
       onStdoutChunk: (_chunk, totalStdout) => {
         options?.onProgress?.({
           elapsedMs: Date.now() - startedAt,
@@ -373,6 +376,11 @@ export async function generateWithAgent(
     });
 
     const durationMs = Date.now() - startedAt;
+    if (result.aborted || options?.signal?.aborted) {
+      logInfo("agent", `${def.name} 已取消执行`, { agentId, durationMs });
+      throw new AgentRunError("已取消当前 AI 生成任务");
+    }
+
     const out = result.stdout;
     const stderr = result.stderr;
     const agyResult = agentId === "antigravity" ? readAgyResult(out) : undefined;
@@ -404,6 +412,13 @@ export async function generateWithAgent(
         );
       } else if (errno === "ENOENT") {
         throw new AgentRunError(`未检测到本地 ${def.binary} 命令，请确认已安装`);
+      } else if (
+        errno === "ENAMETOOLONG" ||
+        (process.platform === "win32" && !built.stdinPrompt && prompt.length > 7500)
+      ) {
+        throw new AgentRunError(
+          `${def.name} 命令行参数超出系统长度上限，请切换支持标准输入的代理（如 Codex / Claude / Antigravity / Qoder / Gemini）或精简上下文`
+        );
       } else if (agentId === "antigravity" && /input-format|output-format/i.test(detail)) {
         throw new AgentRunError("请更新 Antigravity CLI 以使用 stream-json 输入，或切换其他代理");
       } else if (/login|auth|unauthorized|not logged|未登录/i.test(detail)) {

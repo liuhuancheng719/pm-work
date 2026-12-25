@@ -3,6 +3,105 @@ import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 const lastPrunedAt = new Map<string, number>();
+const BROWSER_IDLE_TTL_MS = 60_000;
+
+interface BrowserPoolState {
+  browser?: import("playwright-core").Browser;
+  launching?: Promise<import("playwright-core").Browser>;
+  executablePath?: string;
+  activeJobs: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+const globalBrowserPool = globalThis as typeof globalThis & {
+  __pmWorkBrowserPool?: BrowserPoolState;
+};
+
+function getPoolState(): BrowserPoolState {
+  return (
+    globalBrowserPool.__pmWorkBrowserPool ??
+    (globalBrowserPool.__pmWorkBrowserPool = { activeJobs: 0 })
+  );
+}
+
+export async function acquirePooledBrowser(
+  executablePath: string
+): Promise<import("playwright-core").Browser> {
+  const pool = getPoolState();
+  if (pool.idleTimer) {
+    clearTimeout(pool.idleTimer);
+    pool.idleTimer = undefined;
+  }
+
+  if (
+    pool.browser &&
+    pool.browser.isConnected() &&
+    pool.executablePath === executablePath
+  ) {
+    pool.activeJobs += 1;
+    return pool.browser;
+  }
+
+  if (pool.launching && pool.executablePath === executablePath) {
+    const b = await pool.launching;
+    pool.activeJobs += 1;
+    return b;
+  }
+
+  if (pool.browser) {
+    await pool.browser.close().catch(() => {});
+    pool.browser = undefined;
+  }
+
+  pool.executablePath = executablePath;
+  const launchArgs = ["--disable-gpu", "--disable-dev-shm-usage"];
+  if (process.platform === "linux") {
+    launchArgs.push("--no-sandbox");
+  }
+
+  const launchPromise = (async () => {
+    const { chromium } = await import("playwright-core");
+    const launched = await chromium.launch({
+      executablePath,
+      headless: true,
+      args: launchArgs,
+    });
+    launched.on("disconnected", () => {
+      if (pool.browser === launched) {
+        pool.browser = undefined;
+      }
+    });
+    pool.browser = launched;
+    return launched;
+  })();
+
+  pool.launching = launchPromise;
+  try {
+    const b = await launchPromise;
+    pool.activeJobs += 1;
+    return b;
+  } finally {
+    if (pool.launching === launchPromise) {
+      pool.launching = undefined;
+    }
+  }
+}
+
+export function releasePooledBrowser(): void {
+  const pool = getPoolState();
+  pool.activeJobs = Math.max(0, pool.activeJobs - 1);
+  if (pool.activeJobs > 0 || !pool.browser) return;
+  if (pool.idleTimer) clearTimeout(pool.idleTimer);
+  pool.idleTimer = setTimeout(() => {
+    pool.idleTimer = undefined;
+    if (pool.activeJobs === 0 && pool.browser) {
+      const target = pool.browser;
+      pool.browser = undefined;
+      void target.close().catch(() => {});
+    }
+  }, BROWSER_IDLE_TTL_MS);
+  pool.idleTimer.unref?.();
+}
 
 export function findBrowserExecutable(): string | undefined {
   const candidates = [

@@ -2,10 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { createGlobalSerialQueue, writeJsonAtomic } from "@/lib/json-store";
 import type {
   AvailableMarker,
   PrdHistoryMeta,
   PrdHistoryRecord,
+  WorkflowState,
+  WorkflowStep,
 } from "@/types/workbench";
 
 const HISTORY_DIR = getWorkbenchDataDir("prd-history");
@@ -14,20 +17,6 @@ const VALID_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 
 async function ensureHistoryDir(): Promise<void> {
   await fs.mkdir(HISTORY_DIR, { recursive: true });
-}
-
-async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await ensureHistoryDir();
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(36)
-    .slice(2, 8)}.tmp`;
-  try {
-    await fs.writeFile(tempPath, JSON.stringify(data, null, 2), "utf-8");
-    await fs.rename(tempPath, filePath);
-  } catch (err) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw err;
-  }
 }
 
 export function isValidHistoryId(id: unknown): id is string {
@@ -60,6 +49,19 @@ function sanitizeMarkers(value: unknown): AvailableMarker[] {
   return result;
 }
 
+function isWorkflowStep(v: unknown): v is WorkflowStep {
+  return v === 1 || v === 2 || v === 3 || v === 4;
+}
+
+function normalizeUnlockedSteps(value: unknown): WorkflowStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const set = new Set<WorkflowStep>([1, 4]);
+  for (const item of value) {
+    if (isWorkflowStep(item)) set.add(item);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
 function normalizeMeta(value: unknown): PrdHistoryMeta | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -71,12 +73,22 @@ function normalizeMeta(value: unknown): PrdHistoryMeta | null {
   ) {
     return null;
   }
+  const hasSnapshot =
+    typeof raw.hasSnapshot === "boolean"
+      ? raw.hasSnapshot
+      : Boolean(raw.snapshot && typeof raw.snapshot === "object" && !Array.isArray(raw.snapshot));
+  const intakeTicketId =
+    typeof raw.intakeTicketId === "string" && raw.intakeTicketId.trim()
+      ? raw.intakeTicketId.trim().slice(0, 80)
+      : undefined;
   return {
     id: raw.id,
     title: raw.title,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
     ...(typeof raw.completed === "boolean" ? { completed: raw.completed } : {}),
+    ...(hasSnapshot ? { hasSnapshot: true } : {}),
+    ...(intakeTicketId ? { intakeTicketId } : {}),
   };
 }
 
@@ -107,10 +119,18 @@ export async function getPrdHistoryRecord(
     const obj = parsed as Record<string, unknown>;
     const meta = normalizeMeta(obj);
     if (!meta || typeof obj.prdMarkdown !== "string") return null;
+    const snapshot =
+      obj.snapshot && typeof obj.snapshot === "object" && !Array.isArray(obj.snapshot)
+        ? (obj.snapshot as WorkflowState)
+        : null;
+    const unlockedSteps = normalizeUnlockedSteps(obj.unlockedSteps);
     return {
       ...meta,
+      ...(snapshot ? { hasSnapshot: true } : {}),
       prdMarkdown: obj.prdMarkdown,
       markers: sanitizeMarkers(obj.markers),
+      ...(snapshot ? { snapshot } : {}),
+      ...(unlockedSteps ? { unlockedSteps } : {}),
     };
   } catch {
     return null;
@@ -123,14 +143,15 @@ type PrdHistoryUpsert = {
   prdMarkdown: string;
   markers?: AvailableMarker[];
   completed?: boolean;
+  snapshot?: WorkflowState | null;
+  unlockedSteps?: WorkflowStep[];
+  intakeTicketId?: string;
 };
 
-let historyWrites = Promise.resolve();
+const serializeHistoryWrite = createGlobalSerialQueue("prd-history");
 
 export function upsertPrdHistoryRecord(input: PrdHistoryUpsert) {
-  const write = historyWrites.then(() => writePrdHistoryRecord(input));
-  historyWrites = write.then(() => {}, () => {});
-  return write;
+  return serializeHistoryWrite(() => writePrdHistoryRecord(input));
 }
 
 async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
@@ -145,6 +166,7 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
   const existing = requestedId
     ? index.find((item) => item.id === requestedId)
     : undefined;
+  const existingRecord = existing ? await getPrdHistoryRecord(existing.id) : null;
   const id = existing
     ? existing.id
     : `prd_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
@@ -152,17 +174,44 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
 
   const cleanTitle = input.title.trim().slice(0, 120) || "未命名需求";
   const completed = input.completed ?? existing?.completed;
+  const baseSnapshot =
+    input.snapshot !== undefined ? input.snapshot : (existingRecord?.snapshot ?? null);
+  const intakeTicketId =
+    (
+      input.intakeTicketId ||
+      baseSnapshot?.intakeTicketId ||
+      existing?.intakeTicketId ||
+      ""
+    )
+      .trim()
+      .slice(0, 80) || undefined;
+  const mergedSnapshot: WorkflowState | null = baseSnapshot
+    ? {
+        ...baseSnapshot,
+        historyId: id,
+        title: baseSnapshot.title?.trim() ? baseSnapshot.title : cleanTitle,
+        prdMarkdown: input.prdMarkdown,
+        ...(intakeTicketId ? { intakeTicketId } : {}),
+      }
+    : null;
+  const unlockedSteps =
+    normalizeUnlockedSteps(input.unlockedSteps) ?? existingRecord?.unlockedSteps;
+
   const meta: PrdHistoryMeta = {
     id,
     title: cleanTitle,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     ...(completed === undefined ? {} : { completed }),
+    ...(mergedSnapshot ? { hasSnapshot: true } : {}),
+    ...(intakeTicketId ? { intakeTicketId } : {}),
   };
   const record: PrdHistoryRecord = {
     ...meta,
     prdMarkdown: input.prdMarkdown,
     markers: sanitizeMarkers(input.markers),
+    ...(mergedSnapshot ? { snapshot: mergedSnapshot } : {}),
+    ...(unlockedSteps ? { unlockedSteps } : {}),
   };
 
   await writeJsonAtomic(recordFilePath(id), record);

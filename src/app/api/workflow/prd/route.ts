@@ -179,12 +179,16 @@ export const POST = withApiLogging("workflow/prd", async (req: Request) => {
       .filter(Boolean)
       .join("\n\n");
 
-    const execute = async (onProgress?: (event: AgentProgressEvent) => void) => {
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
       try {
         const text = await generateWithAgent(prdPrompt, imagePaths, {
           timeoutMs: 240_000,
           useOutputLastMessage: true,
           onProgress,
+          signal: signal ?? req.signal,
         });
 
         const fenced = text.trim().match(/^```(?:markdown|md)?[ \t]*\n([\s\S]*)\n```$/i);
@@ -223,10 +227,14 @@ export const POST = withApiLogging("workflow/prd", async (req: Request) => {
     };
 
     if (wantsEventStream(req)) {
-      return createSseResponse((emit) => execute(emit), "正在生成 PRD 文档");
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        "正在生成 PRD 文档",
+        req.signal
+      );
     }
 
-    return NextResponse.json(await execute());
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     if (imageDir) await rm(imageDir, { recursive: true, force: true }).catch(() => {});
     return NextResponse.json(

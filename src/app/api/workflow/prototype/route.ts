@@ -119,10 +119,17 @@ export const POST = withApiLogging("workflow/prototype", async (req: Request) =>
       editPrompt?.trim() ? `## 本轮修改意见\n${editPrompt.trim()}` : "",
     ].filter(Boolean).join("\n\n");
 
-    const execute = async (onProgress?: (event: AgentProgressEvent) => void) => {
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
       try {
         const html = stripHtmlFence(
-          await generateWithAgent(prompt, imagePaths, { timeoutMs: 240_000, onProgress })
+          await generateWithAgent(prompt, imagePaths, {
+            timeoutMs: 240_000,
+            onProgress,
+            signal: signal ?? req.signal,
+          })
         );
         if (!/<html[\s>]/i.test(html) || !/<\/html>\s*$/i.test(html)) {
           throw new Error("AI 代理未返回完整的 HTML 原型，请重试");
@@ -147,10 +154,14 @@ export const POST = withApiLogging("workflow/prototype", async (req: Request) =>
     };
 
     if (wantsEventStream(req)) {
-      return createSseResponse((emit) => execute(emit), "正在生成交互原型");
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        "正在生成交互原型",
+        req.signal
+      );
     }
 
-    return NextResponse.json(await execute());
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     if (imageDir) await rm(imageDir, { recursive: true, force: true }).catch(() => {});
     return NextResponse.json(

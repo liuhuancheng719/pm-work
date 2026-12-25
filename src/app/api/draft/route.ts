@@ -1,25 +1,12 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { NextResponse } from "next/server";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { createGlobalSerialQueue, writeJsonAtomic } from "@/lib/json-store";
 import { withApiLogging } from "@/lib/logger";
 
 const DRAFT_FILE = getWorkbenchDataDir("workbench-draft.json");
 const MAX_DRAFT_BYTES = 30 * 1024 * 1024;
-
-async function writeJsonAtomic(filePath: string, content: string): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(36)
-    .slice(2, 8)}.tmp`;
-  try {
-    await fs.writeFile(tempPath, content, "utf-8");
-    await fs.rename(tempPath, filePath);
-  } catch (err) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw err;
-  }
-}
+const serializeDraftWrite = createGlobalSerialQueue("workbench-draft");
 
 export const GET = withApiLogging("draft/get", async () => {
   try {
@@ -47,7 +34,7 @@ export const PUT = withApiLogging("draft/save", async (req: Request) => {
     if (!body?.draft || typeof body.draft !== "object" || Array.isArray(body.draft)) {
       return NextResponse.json({ error: "无效的草稿数据" }, { status: 400 });
     }
-    await writeJsonAtomic(DRAFT_FILE, JSON.stringify(body.draft));
+    await serializeDraftWrite(() => writeJsonAtomic(DRAFT_FILE, body.draft, false));
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(
@@ -58,6 +45,6 @@ export const PUT = withApiLogging("draft/save", async (req: Request) => {
 });
 
 export const DELETE = withApiLogging("draft/delete", async () => {
-  await fs.unlink(DRAFT_FILE).catch(() => {});
+  await serializeDraftWrite(() => fs.unlink(DRAFT_FILE).catch(() => {}));
   return NextResponse.json({ ok: true });
 });

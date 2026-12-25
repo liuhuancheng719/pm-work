@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  ArrowDownToLine,
   ArrowLeft,
   Check,
   ChevronLeft,
@@ -26,10 +27,12 @@ export interface PrdHistoryModalProps {
   items: PrdHistoryMeta[];
   loadingList: boolean;
   blockEscape?: boolean;
+  busy?: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onUpdated?: (meta: PrdHistoryMeta, prdMarkdown: string) => void;
   onDeleted: (id: string) => void;
+  onLoadToWorkbench?: (record: PrdHistoryRecord) => void;
   onPreviewImage: (img: { src: string; title: string; token: string }) => void;
 }
 
@@ -52,10 +55,12 @@ export function PrdHistoryModal({
   items,
   loadingList,
   blockEscape = false,
+  busy = false,
   onClose,
   onRefresh,
   onUpdated,
   onDeleted,
+  onLoadToWorkbench,
   onPreviewImage,
 }: PrdHistoryModalProps) {
   const [activeRecord, setActiveRecord] = useState<PrdHistoryRecord | null>(null);
@@ -170,6 +175,26 @@ export function PrdHistoryModal({
       await persistChanges(draftMarkdown);
     }
     onClose();
+  }
+
+  async function handleLoadActiveToWorkbench() {
+    if (!activeRecord || !onLoadToWorkbench || busy) return;
+    if (saveState === "dirty") {
+      const ok = await persistChanges(draftMarkdown);
+      if (!ok) return;
+    }
+    onLoadToWorkbench({
+      ...activeRecord,
+      prdMarkdown: draftMarkdown,
+      ...(activeRecord.snapshot
+        ? {
+            snapshot: {
+              ...activeRecord.snapshot,
+              prdMarkdown: draftMarkdown,
+            },
+          }
+        : {}),
+    });
   }
 
   useEffect(() => {
@@ -373,6 +398,23 @@ export function PrdHistoryModal({
                   导出 .md
                 </button>
 
+                {onLoadToWorkbench && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleLoadActiveToWorkbench()}
+                    title={
+                      activeRecord.hasSnapshot
+                        ? "恢复该需求的原始描述、澄清问答、流程图、交互原型与 PRD 到工作台继续迭代"
+                        : "将该历史 PRD 载入工作台第 4 步继续审查、修改或导出"
+                    }
+                    className="mac-btn-primary h-8 px-3 text-xs"
+                  >
+                    <ArrowDownToLine className="h-3.5 w-3.5" />
+                    载入工作台迭代
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => void handleCloseModal()}
@@ -499,8 +541,20 @@ export function PrdHistoryModal({
                           )}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-[#18181b]">
-                            {item.title}
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-medium text-[#18181b]">
+                              {item.title}
+                            </span>
+                            {item.completed && (
+                              <span className="shrink-0 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                已完结
+                              </span>
+                            )}
+                            {item.hasSnapshot && (
+                              <span className="shrink-0 rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600">
+                                含全流程上下文
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 text-[11px] text-[#71717a]">
                             {formatTime(item.updatedAt)}

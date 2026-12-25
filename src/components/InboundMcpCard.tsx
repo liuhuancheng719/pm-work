@@ -140,7 +140,7 @@ export function InboundMcpCard() {
               )}
             </div>
             <p className="mt-0.5 text-xs text-[#71717a]">
-              三方客户端可调用 <code>submit_demand</code> 将需求提交至接单台第一级，调用 <code>list_demands</code> 查询进度。
+              三方客户端可调用 <code>submit_demand</code> / <code>create_requirement</code> 推送需求，调用 <code>list_demands</code> 查询流转进度。
             </p>
           </div>
         </div>

@@ -83,15 +83,46 @@ function buildRelevantSnippet(content: string, keywords: string[]): string {
   return `${prefix}${trimmed.slice(start, end)}${suffix}`;
 }
 
+interface CachedDocEntry {
+  mtimeMs: number;
+  size: number;
+  text: string;
+}
+
+const MAX_DOC_CACHE_ENTRIES = 500;
+const docTextCache = new Map<string, CachedDocEntry>();
+
 async function readDocText(fullPath: string, ext: string): Promise<string> {
   const fileStat = await fs.stat(fullPath);
-  if (ext === ".docx") {
-    if (fileStat.size > MAX_DOCX_BYTES) return "";
-    const result = await mammoth.extractRawText({ path: fullPath });
-    return result.value || "";
+  const maxBytes = ext === ".docx" ? MAX_DOCX_BYTES : MAX_FILE_BYTES;
+  if (fileStat.size > maxBytes) return "";
+
+  const cached = docTextCache.get(fullPath);
+  if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
+    // Refresh insertion order for simple LRU eviction
+    docTextCache.delete(fullPath);
+    docTextCache.set(fullPath, cached);
+    return cached.text;
   }
-  if (fileStat.size > MAX_FILE_BYTES) return "";
-  return fs.readFile(fullPath, "utf-8");
+
+  let text = "";
+  if (ext === ".docx") {
+    const result = await mammoth.extractRawText({ path: fullPath });
+    text = result.value || "";
+  } else {
+    text = await fs.readFile(fullPath, "utf-8");
+  }
+
+  if (docTextCache.size >= MAX_DOC_CACHE_ENTRIES) {
+    const oldestKey = docTextCache.keys().next().value;
+    if (oldestKey !== undefined) docTextCache.delete(oldestKey);
+  }
+  docTextCache.set(fullPath, {
+    mtimeMs: fileStat.mtimeMs,
+    size: fileStat.size,
+    text,
+  });
+  return text;
 }
 
 export async function searchLocalKnowledgeBase(

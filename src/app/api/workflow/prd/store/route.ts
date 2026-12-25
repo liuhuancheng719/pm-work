@@ -26,7 +26,8 @@ export const POST = withApiLogging("workflow/prd/store", async (req: Request) =>
     const saved = await storeCompletedRequirement(
       requirementStorageDir,
       record.id,
-      record.prdMarkdown
+      record.prdMarkdown,
+      record.title
     );
     return NextResponse.json(saved);
   } catch (err) {

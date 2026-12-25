@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { generateWithAgent } from "@/lib/codex";
+import { generateWithAgent, type AgentProgressEvent } from "@/lib/codex";
 import { withApiLogging } from "@/lib/logger";
+import { createSseResponse, wantsEventStream } from "@/lib/sse";
 import {
   formatPreviousRounds,
   formatReviewSources,
@@ -65,41 +66,58 @@ export const POST = withApiLogging("workflow/prd/review", async (req: Request) =
       .filter(Boolean)
       .join("\n\n");
 
-    const rawOutput = await generateWithAgent(prompt, [], {
-      timeoutMs: 300_000,
-      useOutputLastMessage: true,
-    });
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
+      const rawOutput = await generateWithAgent(prompt, [], {
+        timeoutMs: 300_000,
+        useOutputLastMessage: true,
+        onProgress,
+        signal: signal ?? req.signal,
+      });
 
-    const parsedObj = parseReviewJsonObject(rawOutput);
-    const parsedSummary =
-      typeof parsedObj.summary === "string" ? parsedObj.summary.trim() : "";
-    const issues = normalizeIssues(parsedObj.issues ?? [], nextRound, {
-      maxIssues: MAX_ISSUES_PER_ROUND,
-      idPrefix: "r",
-    });
-    if (!issues) {
-      throw new Error("AI 代理返回的审查结果格式有误，请重试");
-    }
+      const parsedObj = parseReviewJsonObject(rawOutput);
+      const parsedSummary =
+        typeof parsedObj.summary === "string" ? parsedObj.summary.trim() : "";
+      const issues = normalizeIssues(parsedObj.issues ?? [], nextRound, {
+        maxIssues: MAX_ISSUES_PER_ROUND,
+        idPrefix: "r",
+      });
+      if (!issues) {
+        throw new Error("AI 代理返回的审查结果格式有误，请重试");
+      }
 
-    const passed = issues.length === 0;
-    const summary =
-      parsedSummary ||
-      (passed
-        ? "已通过 AI 审查，文档结构、业务规则与测试要点均较完整。"
-        : `共发现 ${issues.length} 处可优化点，建议按优先级逐条定位修改。`);
+      const passed = issues.length === 0;
+      const summary =
+        parsedSummary ||
+        (passed
+          ? "已通过 AI 审查，文档结构、业务规则与测试要点均较完整。"
+          : `共发现 ${issues.length} 处可优化点，建议按优先级逐条定位修改。`);
 
-    const reviewRound: PrdReviewRound = {
-      round: nextRound,
-      summary,
-      passed,
-      issues,
-      time: new Date().toLocaleTimeString("zh-CN", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
+      const reviewRound: PrdReviewRound = {
+        round: nextRound,
+        summary,
+        passed,
+        issues,
+        time: new Date().toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+
+      return { reviewRound };
     };
 
-    return NextResponse.json({ reviewRound });
+    if (wantsEventStream(req)) {
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        `正在执行第 ${nextRound} 轮 AI 规范审查`,
+        req.signal
+      );
+    }
+
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     return NextResponse.json(
       {

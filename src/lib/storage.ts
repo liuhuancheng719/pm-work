@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "fs/promises";
 import path from "path";
 import { getWorkbenchDataDir } from "@/lib/data-dir";
+import { createGlobalSerialQueue, writeJsonAtomic } from "@/lib/json-store";
 import {
   DEFAULT_HELPDESK_MCP_URL,
   DEFAULT_HELPDESK_STATUS_FILTER,
@@ -352,18 +353,6 @@ async function ensureDataDir() {
   await fs.mkdir(DATA_DIR, { recursive: true });
 }
 
-async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  await ensureDataDir();
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await fs.writeFile(tempPath, JSON.stringify(data, null, 2), "utf-8");
-    await fs.rename(tempPath, filePath);
-  } catch (err) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw err;
-  }
-}
-
 export async function readConfig(): Promise<WorkbenchConfig> {
   await ensureDataDir();
   const defaults = createDefaultConfig();
@@ -495,14 +484,12 @@ export async function writeConfig(config: WorkbenchConfig): Promise<void> {
   await writeJsonAtomic(CONFIG_FILE, sanitized);
 }
 
-let configUpdates = Promise.resolve();
+const serializeConfigUpdate = createGlobalSerialQueue("workbench-config");
 
 export function updateConfig(apply: (current: WorkbenchConfig) => WorkbenchConfig) {
-  const update = configUpdates.then(async () => {
+  return serializeConfigUpdate(async () => {
     const updated = apply(await readConfig());
     await writeConfig(updated);
     return updated;
   });
-  configUpdates = update.then(() => {}, () => {});
-  return update;
 }

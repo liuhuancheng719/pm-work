@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { generateWithAgent } from "@/lib/codex";
+import { generateWithAgent, type AgentProgressEvent } from "@/lib/codex";
 import { withApiLogging } from "@/lib/logger";
+import { createSseResponse, wantsEventStream } from "@/lib/sse";
 import {
   formatPreviousRounds,
   formatReviewSources,
@@ -129,52 +130,69 @@ export const POST = withApiLogging("workflow/prd/gate-review", async (req: Reque
       .filter(Boolean)
       .join("\n\n");
 
-    const rawOutput = await generateWithAgent(prompt, [], {
-      timeoutMs: 300_000,
-      useOutputLastMessage: true,
-    });
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
+      const rawOutput = await generateWithAgent(prompt, [], {
+        timeoutMs: 300_000,
+        useOutputLastMessage: true,
+        onProgress,
+        signal: signal ?? req.signal,
+      });
 
-    const parsedObj = parseReviewJsonObject(rawOutput);
-    const parsedSummary =
-      typeof parsedObj.summary === "string" ? parsedObj.summary.trim() : "";
-    const issues = normalizeIssues(parsedObj.issues ?? [], nextRound, {
-      maxIssues: MAX_GATE_ISSUES_PER_ROUND,
-      idPrefix: "g",
-    });
-    if (!issues) {
-      throw new Error("AI 代理返回的门禁审查结果格式有误，请重试");
-    }
+      const parsedObj = parseReviewJsonObject(rawOutput);
+      const parsedSummary =
+        typeof parsedObj.summary === "string" ? parsedObj.summary.trim() : "";
+      const issues = normalizeIssues(parsedObj.issues ?? [], nextRound, {
+        maxIssues: MAX_GATE_ISSUES_PER_ROUND,
+        idPrefix: "g",
+      });
+      if (!issues) {
+        throw new Error("AI 代理返回的门禁审查结果格式有误，请重试");
+      }
 
-    const chainMetrics = normalizeChainMetrics(
-      parsedObj.chainMetrics,
-      issues,
-      previousGrade
-    );
+      const chainMetrics = normalizeChainMetrics(
+        parsedObj.chainMetrics,
+        issues,
+        previousGrade
+      );
 
-    // 首检：P0 = 0 且测试映射率达标才过门禁；复检：仅依 P0 判定（/prd-chain-review 规范 Step 8.3）
-    const isReReview = nextRound > 1;
-    const mappingBlocking = !isReReview && chainMetrics.mappingPass === false;
-    const passed = chainMetrics.p0Count === 0 && !mappingBlocking;
+      // 首检：P0 = 0 且测试映射率达标才过门禁；复检：仅依 P0 判定（/prd-chain-review 规范 Step 8.3）
+      const isReReview = nextRound > 1;
+      const mappingBlocking = !isReReview && chainMetrics.mappingPass === false;
+      const passed = chainMetrics.p0Count === 0 && !mappingBlocking;
 
-    const summary =
-      parsedSummary ||
-      (passed
-        ? `需求定级 ${chainMetrics.grade} 级，已通过需求门禁核验（0 个 P0 阻塞项${chainMetrics.mappingRate ? `，测试映射率 ${chainMetrics.mappingRate}` : ""}）。`
-        : `需求定级 ${chainMetrics.grade} 级，未通过门禁：发现 ${chainMetrics.p0Count} 个 P0 阻塞项${chainMetrics.p1Count ? `、${chainMetrics.p1Count} 个 P1 建议项` : ""}${mappingBlocking ? `，测试映射率 ${chainMetrics.mappingRate} 未达标` : ""}。`);
+      const summary =
+        parsedSummary ||
+        (passed
+          ? `需求定级 ${chainMetrics.grade} 级，已通过需求门禁核验（0 个 P0 阻塞项${chainMetrics.mappingRate ? `，测试映射率 ${chainMetrics.mappingRate}` : ""}）。`
+          : `需求定级 ${chainMetrics.grade} 级，未通过门禁：发现 ${chainMetrics.p0Count} 个 P0 阻塞项${chainMetrics.p1Count ? `、${chainMetrics.p1Count} 个 P1 建议项` : ""}${mappingBlocking ? `，测试映射率 ${chainMetrics.mappingRate} 未达标` : ""}。`);
 
-    const reviewRound: PrdReviewRound = {
-      round: nextRound,
-      summary,
-      passed,
-      issues,
-      time: new Date().toLocaleTimeString("zh-CN", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      chainMetrics,
+      const reviewRound: PrdReviewRound = {
+        round: nextRound,
+        summary,
+        passed,
+        issues,
+        time: new Date().toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        chainMetrics,
+      };
+
+      return { reviewRound };
     };
 
-    return NextResponse.json({ reviewRound });
+    if (wantsEventStream(req)) {
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        `正在执行第 ${nextRound} 轮需求门禁审查`,
+        req.signal
+      );
+    }
+
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     return NextResponse.json(
       {

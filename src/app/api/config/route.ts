@@ -80,7 +80,12 @@ async function syncRequirementStorage(rootDir: string): Promise<RequirementStora
         const record = await getPrdHistoryRecord(item.id);
         if (!record || record.id !== item.id) throw new Error("无法读取历史 PRD");
         if (record.completed !== true) continue;
-        await storeCompletedRequirement(rootDir, item.id, record.prdMarkdown);
+        await storeCompletedRequirement(
+          rootDir,
+          item.id,
+          record.prdMarkdown,
+          record.title
+        );
         result.completed++;
       } catch (err) {
         reportFailure(item.title, err, item.id);

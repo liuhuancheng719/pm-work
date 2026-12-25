@@ -67,9 +67,12 @@ import type {
   AvailableMarker,
   ClarificationAnswer,
   CodeMatchItem,
+  IntakePoolData,
   PrdFixOption,
   PrdHistoryMeta,
+  PrdHistoryRecord,
   PrdReviewIssue,
+  PrdReviewRound,
   PromptField,
   PrototypeCaptureItem,
   PublicMcpServerConfig,
@@ -112,7 +115,25 @@ export function WorkbenchApp() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null>(null);
   const [intakeCount, setIntakeCount] = useState<number | null>(null);
   const [loadConflict, setLoadConflict] = useState<RequirementPoolMeta | null>(null);
+  const [pendingHistoryLoad, setPendingHistoryLoad] = useState<PrdHistoryRecord | null>(null);
   const inIntake = workspaceMode === "intake";
+
+  async function refreshIntakeActiveCount() {
+    try {
+      const res = await fetch("/api/intake/pool", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as IntakePoolData;
+      const activeCount = (data.tickets ?? []).filter(
+        (t) =>
+          t.pool_status === "clarifying" ||
+          t.pool_status === "clarified" ||
+          t.pool_status === "in_workbench"
+      ).length;
+      setIntakeCount(activeCount);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }
 
   useEffect(() => {
     const bridge = getNativeBridge();
@@ -186,12 +207,6 @@ export function WorkbenchApp() {
     setRequirementStoragePrompt(storagePrompt);
     setSettingsOpen(true);
   }
-
-  function requireRequirementStorage(action: "挂起" | "完结") {
-    if (config.requirementStorageDir.trim()) return true;
-    openSettings("local-kb", `请先设置「需求本地存放目录」，再${action}需求。`);
-    return false;
-  }
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<PrdHistoryMeta[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -259,6 +274,11 @@ export function WorkbenchApp() {
   >({});
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const workflowAbortRef = useRef<AbortController | null>(null);
+
+  function cancelActiveStream() {
+    workflowAbortRef.current?.abort();
+  }
 
   useEffect(() => {
     if (!notice || notice.type === "error") return;
@@ -525,20 +545,22 @@ export function WorkbenchApp() {
   }, [expandedModule, previewImage, confirmResetOpen, historyOpen, poolOpen, settingsOpen]);
 
   useEffect(() => {
-    if (!previewImage && !confirmResetOpen && !loadConflict) return;
+    if (!previewImage && !confirmResetOpen && !loadConflict && !pendingHistoryLoad) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         setLoadConflict(null);
+        setPendingHistoryLoad(null);
         setPreviewImage(null);
         setConfirmResetOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage, confirmResetOpen, loadConflict, busy]);
+  }, [previewImage, confirmResetOpen, loadConflict, pendingHistoryLoad, busy]);
 
   useEffect(() => {
     return () => {
+      workflowAbortRef.current?.abort();
       recognitionRef.current?.stop();
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     };
@@ -606,6 +628,9 @@ export function WorkbenchApp() {
     payload: unknown,
     stageLabel: string
   ): Promise<T> {
+    workflowAbortRef.current?.abort();
+    const controller = new AbortController();
+    workflowAbortRef.current = controller;
     setStreamProgress({ stage: stageLabel, elapsedMs: 0, outputChars: 0 });
     try {
       const res = await fetch(url, {
@@ -615,6 +640,7 @@ export function WorkbenchApp() {
           Accept: "text/event-stream",
         },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       const contentType = res.headers.get("content-type") ?? "";
@@ -664,12 +690,31 @@ export function WorkbenchApp() {
         throw new Error("流式连接意外中断，请重试");
       }
       return finalResult;
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        await readerCancelSafe();
+        const cancelErr = new Error("已取消当前生成任务");
+        cancelErr.name = "WorkflowCancelledError";
+        throw cancelErr;
+      }
+      throw err;
     } finally {
-      setStreamProgress(null);
+      if (workflowAbortRef.current === controller) {
+        workflowAbortRef.current = null;
+        setStreamProgress(null);
+      }
+    }
+
+    async function readerCancelSafe() {
+      // reader cleanup is automatic when fetch signal aborts
     }
   }
 
   function showError(err: unknown) {
+    if (err instanceof Error && err.name === "WorkflowCancelledError") {
+      setNotice({ type: "info", text: err.message });
+      return;
+    }
     setNotice({
       type: "error",
       text: err instanceof Error ? err.message : typeof err === "string" ? err : "操作失败，请重试",
@@ -1391,6 +1436,7 @@ export function WorkbenchApp() {
     version: number;
     trackSaveStatus?: boolean;
     completed?: boolean;
+    includeSnapshot?: boolean;
   }): Promise<PrdHistoryMeta | null> {
     if (!params.prdMarkdown.trim()) return null;
     if (params.trackSaveStatus) {
@@ -1416,6 +1462,9 @@ export function WorkbenchApp() {
       }
     }
 
+    const shouldSendSnapshot =
+      params.includeSnapshot === true || params.completed === true || !params.id;
+
     try {
       const res = await fetch("/api/history", {
         method: "POST",
@@ -1426,6 +1475,18 @@ export function WorkbenchApp() {
           prdMarkdown: params.prdMarkdown,
           markers: markersToSave,
           completed: params.completed,
+          poolId: state.poolId || undefined,
+          intakeTicketId: state.intakeTicketId || undefined,
+          ...(shouldSendSnapshot
+            ? {
+                snapshot: {
+                  ...state,
+                  title: params.title,
+                  prdMarkdown: params.prdMarkdown,
+                },
+                unlockedSteps,
+              }
+            : {}),
         }),
       });
       if (!res.ok) {
@@ -1628,6 +1689,7 @@ export function WorkbenchApp() {
           markers: currentMarkers,
           flowchartMermaid: currentFlowchartMermaid,
           version,
+          includeSnapshot: true,
         });
       }
     } catch (err) {
@@ -1651,27 +1713,25 @@ export function WorkbenchApp() {
     setBusy(mode === "gate" ? "prd-gate-review" : "prd-review");
     setNotice(null);
     try {
-      const res = await fetch(
+      const nextRound = previousRounds.length + 1;
+      const json = await postWorkflowStream<{ reviewRound?: PrdReviewRound }>(
         mode === "gate" ? "/api/workflow/prd/gate-review" : "/api/workflow/prd/review",
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: requestTitle,
-            requirement: state.requirement,
-            clarification: formatClarificationForPrompt(rounds),
-            supplementedRequirement: state.supplementedRequirement,
-            prdMarkdown: currentPrd,
-            previousRounds,
-          }),
-        }
+          title: requestTitle,
+          requirement: state.requirement,
+          clarification: formatClarificationForPrompt(rounds),
+          supplementedRequirement: state.supplementedRequirement,
+          prdMarkdown: currentPrd,
+          previousRounds,
+        },
+        mode === "gate"
+          ? `正在执行第 ${nextRound} 轮需求门禁审查`
+          : `正在执行第 ${nextRound} 轮 AI 规范审查`
       );
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
       if (version === screenshotUploadVersion.current && json.reviewRound) {
         setState((prev) => ({
           ...prev,
-          [field]: [...(prev[field] ?? []), json.reviewRound],
+          [field]: [...(prev[field] ?? []), json.reviewRound!],
         }));
       }
     } catch (err) {
@@ -2301,11 +2361,11 @@ export function WorkbenchApp() {
 
   async function handleSuspendCurrent() {
     if (!hasUnsavedWork || busy) return;
-    if (!requireRequirementStorage("挂起")) return;
     setBusy("pool-suspend");
     setNotice(null);
     try {
       const saved = await suspendCurrentStateToPool();
+      void refreshIntakeActiveCount();
       performResetWorkbench();
       showInfo(`已将「${saved.title}」挂起至需求池${saved.archiveNote}`);
     } catch (err) {
@@ -2317,7 +2377,6 @@ export function WorkbenchApp() {
 
   async function handleCompleteCurrent() {
     if (!hasUnsavedWork || busy) return;
-    if (!requireRequirementStorage("完结")) return;
     setBusy("complete");
     setNotice(null);
     try {
@@ -2328,7 +2387,7 @@ export function WorkbenchApp() {
       );
       const doneNotes: string[] = [];
 
-      // 1. Sync latest PRD into history if generated
+      // 1. Sync latest PRD + full workflow snapshot into history if generated
       if (state.prdMarkdown.trim()) {
         const saved = await savePrdToHistory({
           id: state.historyId || undefined,
@@ -2340,57 +2399,78 @@ export function WorkbenchApp() {
           version: screenshotUploadVersion.current,
           trackSaveStatus: true,
           completed: true,
+          includeSnapshot: true,
         });
         if (!saved) {
           throw new Error("保存 PRD 到历史记录失败，请稍后重试");
         }
-        doneNotes.push("已存历史记录");
+        doneNotes.push("已存历史记录（保留全流程上下文）");
 
-        // 2. Save each configured PRD copy independently.
+        // 2. Save each configured local copy independently (optional, non-blocking when unconfigured).
+        const hasStorageDir = Boolean(config.requirementStorageDir.trim());
         const archiveDir = config.prdArchiveDir.trim();
         const shouldArchive =
           Boolean(archiveDir) && (state.archivePrdOnComplete ?? true);
         const archiveTitle =
           state.title.trim() ||
           resolveRequirementTitle("", state.requirement, state.prdMarkdown);
-        const storePrd = async () => {
-          const res = await fetch("/api/workflow/prd/store", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ historyId: saved.id }),
-          });
-          if (!res.ok) {
-            const json = (await res.json().catch(() => null)) as { error?: string } | null;
-            throw new Error(json?.error || "保存至「已完结」失败");
-          }
-          return "已保存至「已完结」";
-        };
-        const archivePrd = async () => {
-          const archiveKey = `${archiveDir}::${archiveTitle}::${state.prdMarkdown}`;
-          if (lastArchivedPrdRef.current === archiveKey) return "已沉淀到知识库";
-          const res = await fetch("/api/workflow/prd/archive", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title: archiveTitle, prdMarkdown: state.prdMarkdown }),
-          });
-          const json = (await res.json().catch(() => null)) as { fileName?: string; error?: string } | null;
-          if (!res.ok) throw new Error(json?.error || "PRD 自动沉淀到知识库失败");
-          lastArchivedPrdRef.current = archiveKey;
-          return json?.fileName ? `已沉淀 ${json.fileName}` : "已沉淀到知识库";
-        };
-        const saves = await Promise.allSettled(shouldArchive ? [storePrd(), archivePrd()] : [storePrd()]);
-        const errors: string[] = [];
-        for (const save of saves) {
-          if (save.status === "fulfilled") doneNotes.push(save.value);
-          else errors.push(save.reason instanceof Error ? save.reason.message : String(save.reason));
+        const tasks: Promise<string>[] = [];
+
+        if (hasStorageDir) {
+          tasks.push(
+            (async () => {
+              const res = await fetch("/api/workflow/prd/store", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ historyId: saved.id }),
+              });
+              if (!res.ok) {
+                const json = (await res.json().catch(() => null)) as { error?: string } | null;
+                throw new Error(json?.error || "保存至「已完结」失败");
+              }
+              return "已备份至本地「已完结」";
+            })()
+          );
         }
-        if (errors.length > 0) throw new Error(errors.join("；"));
+
+        if (shouldArchive) {
+          tasks.push(
+            (async () => {
+              const archiveKey = `${archiveDir}::${archiveTitle}::${state.prdMarkdown}`;
+              if (lastArchivedPrdRef.current === archiveKey) return "已沉淀到知识库";
+              const res = await fetch("/api/workflow/prd/archive", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ title: archiveTitle, prdMarkdown: state.prdMarkdown }),
+              });
+              const json = (await res.json().catch(() => null)) as {
+                fileName?: string;
+                error?: string;
+              } | null;
+              if (!res.ok) throw new Error(json?.error || "PRD 自动沉淀到知识库失败");
+              lastArchivedPrdRef.current = archiveKey;
+              return json?.fileName ? `已沉淀 ${json.fileName}` : "已沉淀到知识库";
+            })()
+          );
+        }
+
+        if (tasks.length > 0) {
+          const saves = await Promise.allSettled(tasks);
+          const errors: string[] = [];
+          for (const save of saves) {
+            if (save.status === "fulfilled") doneNotes.push(save.value);
+            else errors.push(save.reason instanceof Error ? save.reason.message : String(save.reason));
+          }
+          if (errors.length > 0) throw new Error(errors.join("；"));
+        }
       }
 
-      // 3. Remove from requirement pool if loaded from pool
+      // 3. Remove from active requirement pool and sync intake ticket -> completed
       if (state.poolId) {
         const poolId = state.poolId;
-        const res = await fetch(`/api/pool/${encodeURIComponent(poolId)}`, {
+        const qs = new URLSearchParams({ reason: "complete" });
+        if (state.intakeTicketId) qs.set("intakeTicketId", state.intakeTicketId);
+        const res = await fetch(`/api/pool/${encodeURIComponent(poolId)}?${qs.toString()}`, {
           method: "DELETE",
         });
         if (!res.ok && res.status !== 404) {
@@ -2399,7 +2479,15 @@ export function WorkbenchApp() {
         }
         setPoolItems((prev) => prev.filter((item) => item.id !== poolId));
         doneNotes.push("已移出需求池");
+      } else if (!state.prdMarkdown.trim() && state.intakeTicketId) {
+        await fetch("/api/intake/ticket/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: state.intakeTicketId, pool_status: "completed" }),
+        }).catch(() => {});
       }
+
+      void refreshIntakeActiveCount();
 
       // 4. Enter next blank requirement (Step 1)
       performResetWorkbench();
@@ -2420,7 +2508,6 @@ export function WorkbenchApp() {
     mode: "direct" | "suspend-first" | "overwrite",
     fromIntake = false
   ) {
-    if (mode === "suspend-first" && hasUnsavedWork && !requireRequirementStorage("挂起")) return;
     setBusy("pool-load");
     setNotice(null);
     try {
@@ -2430,7 +2517,7 @@ export function WorkbenchApp() {
         suspended = `已先挂起「${saved.title}」${saved.archiveNote}。`;
       }
 
-      const res = await fetch(`/api/pool/${encodeURIComponent(target.id)}`);
+      const res = await fetch(`/api/pool/${encodeURIComponent(target.id)}?activate=1`);
       const json = (await res.json()) as {
         record?: RequirementPoolRecord;
         error?: string;
@@ -2501,6 +2588,7 @@ export function WorkbenchApp() {
 
       setPoolOpen(false);
       setLoadConflict(null);
+      void refreshIntakeActiveCount();
       switchWorkspace("workbench");
       showInfo(suspended + (fromIntake
         ? `已载入「${record.title}」到步骤一 · 需求澄清`
@@ -2536,7 +2624,101 @@ export function WorkbenchApp() {
 
   function cancelConfirmation() {
     setLoadConflict(null);
+    setPendingHistoryLoad(null);
     setConfirmResetOpen(false);
+  }
+
+  function applyHistoryRecordToWorkbench(record: PrdHistoryRecord, prefixNote = "") {
+    recognitionRef.current?.stop();
+    setExpandedModule(null);
+    screenshotUploadVersion.current += 1;
+    lastPoolSnapshotRef.current = "";
+    lastArchivedPrdRef.current = "";
+
+    const baseState: WorkflowState = record.snapshot
+      ? hydrateWorkflowState(record.snapshot, {
+          ...createInitialState(),
+          title: record.title,
+          historyId: record.id,
+        })
+      : {
+          ...createInitialState(),
+          title: record.title,
+          historyId: record.id,
+          prdMarkdown: record.prdMarkdown,
+        };
+
+    const nextState: WorkflowState = {
+      ...baseState,
+      poolId: "",
+      historyId: record.id,
+      title: baseState.title.trim() ? baseState.title : record.title,
+      prdMarkdown: record.prdMarkdown,
+      currentStep: 4,
+      ...(record.intakeTicketId ? { intakeTicketId: record.intakeTicketId } : {}),
+    };
+
+    const unlocked = new Set<WorkflowStep>([1, 4]);
+    for (const s of record.unlockedSteps ?? []) unlocked.add(s);
+    if (nextState.flowchartMermaid.trim()) unlocked.add(2);
+    if (nextState.prototypeHtml.trim() || nextState.selectedScreenshots.length > 0) {
+      unlocked.add(3);
+    }
+    const maxFigure = nextState.selectedScreenshots.reduce(
+      (max, item) => Math.max(max, item.figure),
+      0
+    );
+    nextScreenshotNumber.current = maxFigure + 1;
+    const syncedTitle = resolveRequirementTitle(
+      nextState.title,
+      nextState.requirement,
+      nextState.prdMarkdown
+    );
+    lastSyncedHistoryRef.current = `${record.id}::${syncedTitle}::${nextState.prdMarkdown}`;
+    setPrdSaveStatus("saved");
+    setState(nextState);
+    setUnlockedSteps(Array.from(unlocked).sort((a, b) => a - b));
+    setHistoryOpen(false);
+    setPendingHistoryLoad(null);
+    switchWorkspace("workbench");
+    showInfo(
+      `${prefixNote}已载入历史需求「${record.title}」${
+        record.snapshot ? "（含完整四步上下文，可继续二期迭代）" : "（可在第 4 步继续审查与修改）"
+      }`
+    );
+  }
+
+  function handleRequestLoadHistory(record: PrdHistoryRecord) {
+    if (busy) return;
+    if (hasUnsuspendedWork && state.historyId !== record.id) {
+      setHistoryOpen(false);
+      setPendingHistoryLoad(record);
+      return;
+    }
+    applyHistoryRecordToWorkbench(record);
+  }
+
+  async function confirmHistoryLoad(mode: "suspend-first" | "overwrite") {
+    if (!pendingHistoryLoad || busy) return;
+    if (mode === "overwrite") {
+      applyHistoryRecordToWorkbench(pendingHistoryLoad);
+      return;
+    }
+    setBusy("pool-suspend");
+    setNotice(null);
+    try {
+      const saved = await suspendCurrentStateToPool();
+      void refreshIntakeActiveCount();
+      applyHistoryRecordToWorkbench(
+        pendingHistoryLoad,
+        `已先挂起「${saved.title}」${saved.archiveNote}。`
+      );
+    } catch (err) {
+      setPendingHistoryLoad(null);
+      showError(err);
+    } finally {
+      setBusy("");
+    }
   }
 
   async function confirmIntakeLoad(mode: "suspend-first" | "overwrite") {
@@ -2581,11 +2763,11 @@ export function WorkbenchApp() {
 
   async function handleSuspendAndReset() {
     if (!hasUnsavedWork || busy) return;
-    if (!requireRequirementStorage("挂起")) return;
     setBusy("pool-suspend");
     setNotice(null);
     try {
       const saved = await suspendCurrentStateToPool();
+      void refreshIntakeActiveCount();
       performResetWorkbench();
       showInfo(`已先挂起「${saved.title}」至需求池${saved.archiveNote}。已新建需求`);
     } catch (err) {
@@ -2706,8 +2888,8 @@ export function WorkbenchApp() {
                 title={
                   hasUnsavedWork
                     ? config.requirementStorageDir.trim()
-                      ? "挂起至需求池，并在需求本地存放目录的「已挂起」下保存"
-                      : "挂起前需设置需求本地存放目录"
+                      ? "挂起至需求池，并自动同步备份至本地「已挂起」目录"
+                      : "挂起至需求池（可在设置中按需开启本地目录同步）"
                     : "当前暂无可挂起的内容"
                 }
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/90 bg-white/75 px-3 text-xs font-semibold text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45 lg:flex-none"
@@ -2727,11 +2909,11 @@ export function WorkbenchApp() {
                 title={
                   !hasUnsavedWork
                     ? "当前暂无可完结的需求"
-                    : !config.requirementStorageDir.trim()
-                      ? "完结前需设置需求本地存放目录"
-                      : state.prdMarkdown.trim()
-                        ? "完结当前需求，将最终 PRD 保存至需求本地存放目录的「已完结」"
-                        : "完结当前需求，进入下一个需求"
+                    : state.prdMarkdown.trim()
+                      ? config.requirementStorageDir.trim()
+                        ? "完结当前需求，保存全流程历史并同步至本地「已完结」"
+                        : "完结当前需求并保存全流程历史（随时可载入二期迭代）"
+                      : "完结当前需求，进入下一个需求"
                 }
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-emerald-200/90 bg-emerald-50/85 px-3 text-xs font-semibold text-emerald-800 shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-emerald-100/80 disabled:cursor-not-allowed disabled:border-white/90 disabled:bg-white/75 disabled:text-[#18181b] disabled:opacity-45 lg:flex-none"
               >
@@ -2821,10 +3003,19 @@ export function WorkbenchApp() {
                 <Loader2 className="h-4 w-4 animate-spin text-[#007aff]" />
                 <span>{streamProgress.stage}…</span>
               </div>
-              <span className="text-xs tabular-nums text-[#71717a]">
-                已耗时 {Math.max(0, Math.floor(streamProgress.elapsedMs / 1000))}s
-                {streamProgress.outputChars > 0 ? ` · 已接收 ${streamProgress.outputChars} 字` : ""}
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs tabular-nums text-[#71717a]">
+                  已耗时 {Math.max(0, Math.floor(streamProgress.elapsedMs / 1000))}s
+                  {streamProgress.outputChars > 0 ? ` · 已接收 ${streamProgress.outputChars} 字` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={cancelActiveStream}
+                  className="rounded-lg border border-black/[0.1] bg-white px-2.5 py-1 text-xs font-medium text-[#52525b] transition hover:bg-[#f4f4f5] hover:text-[#18181b]"
+                >
+                  取消
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -3198,6 +3389,8 @@ export function WorkbenchApp() {
                 contextSummary={contextSummary}
                 busy={busy}
                 prdElapsedMs={busy === "prd" ? streamProgress?.elapsedMs : undefined}
+                prdOutputChars={busy === "prd" ? streamProgress?.outputChars : undefined}
+                onCancelGenerate={cancelActiveStream}
                 copiedPrd={copiedPrd}
                 expandedModule={expandedModule}
                 onToggleExpand={toggleExpand}
@@ -3292,10 +3485,12 @@ export function WorkbenchApp() {
         items={historyItems}
         loadingList={loadingHistory}
         blockEscape={Boolean(previewImage)}
+        busy={Boolean(busy)}
         onClose={() => setHistoryOpen(false)}
         onRefresh={() => void refreshHistoryList()}
         onUpdated={handleHistoryUpdated}
         onDeleted={handleHistoryDeleted}
+        onLoadToWorkbench={handleRequestLoadHistory}
         onPreviewImage={(img) => setPreviewImage(img)}
       />
 
@@ -3366,7 +3561,7 @@ export function WorkbenchApp() {
       )}
 
       {/* Reset Confirmation Modal */}
-      {!settingsOpen && (confirmResetOpen || loadConflict) && (
+      {!settingsOpen && (confirmResetOpen || loadConflict || pendingHistoryLoad) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
           onClick={() => {
@@ -3386,7 +3581,9 @@ export function WorkbenchApp() {
             <p className="mt-2 text-sm leading-relaxed text-[#52525b]">
               工作台正在推进「{currentWorkLabel}」。{loadConflict
                 ? `打开「${loadConflict.title}」将覆盖当前进度。你可以先把当前需求挂起至需求池。`
-                : "新建需求前，你可以先将其挂起至需求池，或直接覆盖清空当前进度。"}
+                : pendingHistoryLoad
+                  ? `载入历史需求「${pendingHistoryLoad.title}」将覆盖当前进度。你可以先把当前需求挂起至需求池。`
+                  : "新建需求前，你可以先将其挂起至需求池，或直接覆盖清空当前进度。"}
             </p>
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button
@@ -3399,15 +3596,27 @@ export function WorkbenchApp() {
               </button>
               <button
                 type="button"
-                onClick={loadConflict ? () => void confirmIntakeLoad("overwrite") : performResetWorkbench}
+                onClick={
+                  loadConflict
+                    ? () => void confirmIntakeLoad("overwrite")
+                    : pendingHistoryLoad
+                      ? () => void confirmHistoryLoad("overwrite")
+                      : performResetWorkbench
+                }
                 disabled={Boolean(busy)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-45"
               >
-                {loadConflict ? "直接覆盖" : "直接覆盖新建"}
+                {loadConflict || pendingHistoryLoad ? "直接覆盖" : "直接覆盖新建"}
               </button>
               <button
                 type="button"
-                onClick={() => loadConflict ? void confirmIntakeLoad("suspend-first") : void handleSuspendAndReset()}
+                onClick={() =>
+                  loadConflict
+                    ? void confirmIntakeLoad("suspend-first")
+                    : pendingHistoryLoad
+                      ? void confirmHistoryLoad("suspend-first")
+                      : void handleSuspendAndReset()
+                }
                 disabled={Boolean(busy)}
                 className="mac-btn-primary px-3.5 py-2 text-xs"
               >
@@ -3416,7 +3625,7 @@ export function WorkbenchApp() {
                 ) : (
                   <PauseCircle className="h-3.5 w-3.5" />
                 )}
-                {loadConflict ? "先挂起当前需求并打开" : "先挂起并新建"}
+                {loadConflict || pendingHistoryLoad ? "先挂起当前需求并打开" : "先挂起并新建"}
               </button>
             </div>
           </div>

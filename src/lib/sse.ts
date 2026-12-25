@@ -5,15 +5,56 @@ export function wantsEventStream(req: Request): boolean {
   return (req.headers.get("accept") ?? "").toLowerCase().includes("text/event-stream");
 }
 
+function sanitizeUserErrorMessage(err: unknown): string {
+  if (err instanceof AgentRunError) return err.message;
+  if (err instanceof SyntaxError) return "AI 返回结果格式解析失败，请重试";
+  if (err instanceof Error && err.message.trim()) {
+    return err.message
+      .trim()
+      .replace(/([a-z][\w+.-]*:\/\/)[^/\s"'<>?#]*@/gi, "$1[已隐藏]@")
+      .slice(0, 240);
+  }
+  return "生成失败，请重试";
+}
+
 /**
- * Wrap an async workflow handler into a Server-Sent Events response with 1s heartbeats.
+ * Wrap an async workflow handler into a Server-Sent Events response with 1s heartbeats
+ * and automatic AbortSignal propagation when the client disconnects or cancels.
  */
 export function createSseResponse(
-  run: (emitProgress: (payload: AgentProgressEvent) => void) => Promise<unknown>,
-  stageLabel?: string
+  run: (
+    emitProgress: (payload: AgentProgressEvent) => void,
+    signal: AbortSignal
+  ) => Promise<unknown>,
+  stageLabel?: string,
+  requestSignal?: AbortSignal
 ): Response {
   const encoder = new TextEncoder();
+  const abortController = new AbortController();
   let closed = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  const onRequestAbort = () => {
+    closed = true;
+    if (timer) clearInterval(timer);
+    abortController.abort();
+  };
+
+  if (requestSignal) {
+    if (requestSignal.aborted) {
+      abortController.abort();
+    } else {
+      requestSignal.addEventListener("abort", onRequestAbort, { once: true });
+    }
+  }
+
+  const cleanup = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    requestSignal?.removeEventListener("abort", onRequestAbort);
+  };
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -26,6 +67,7 @@ export function createSseResponse(
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         } catch {
           closed = true;
+          abortController.abort();
         }
       };
 
@@ -39,7 +81,7 @@ export function createSseResponse(
       };
 
       send("progress", { elapsedMs: 0, outputChars: 0, stage: stageLabel });
-      const timer = setInterval(() => {
+      timer = setInterval(() => {
         send("progress", {
           elapsedMs: Date.now() - startedAt,
           outputChars: lastChars,
@@ -47,9 +89,9 @@ export function createSseResponse(
         });
       }, 1000);
 
-      void run(emitProgress)
+      void run(emitProgress, abortController.signal)
         .then((result) => {
-          clearInterval(timer);
+          cleanup();
           send("result", result);
           if (!closed) {
             closed = true;
@@ -57,13 +99,16 @@ export function createSseResponse(
           }
         })
         .catch((err) => {
-          clearInterval(timer);
-          logError("sse", `${stageLabel || "流式任务"}失败`, {
-            elapsedMs: Date.now() - startedAt,
-            outputChars: lastChars,
-          });
+          cleanup();
+          if (!abortController.signal.aborted) {
+            logError("sse", `${stageLabel || "流式任务"}失败`, {
+              elapsedMs: Date.now() - startedAt,
+              outputChars: lastChars,
+              error: sanitizeUserErrorMessage(err),
+            });
+          }
           send("error", {
-            error: err instanceof AgentRunError ? err.message : "生成失败，请重试",
+            error: sanitizeUserErrorMessage(err),
           });
           if (!closed) {
             closed = true;
@@ -73,6 +118,8 @@ export function createSseResponse(
     },
     cancel() {
       closed = true;
+      cleanup();
+      abortController.abort();
     },
   });
 

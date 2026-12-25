@@ -590,6 +590,7 @@ export interface SpawnAgentResult {
   code: number | null;
   killed: boolean;
   timedOut: boolean;
+  aborted?: boolean;
   error?: NodeJS.ErrnoException;
 }
 
@@ -599,6 +600,7 @@ export interface SpawnAgentOptions {
   timeout?: number;
   maxBuffer?: number;
   stdinPrompt?: string;
+  signal?: AbortSignal;
   onStdoutChunk?: (chunk: string, totalStdout: string) => void;
   onStderrChunk?: (chunk: string, totalStderr: string) => void;
 }
@@ -638,26 +640,68 @@ export function spawnAgentFile(
     let stderr = "";
     let totalBytes = 0;
     let timedOut = false;
+    let aborted = false;
     let killed = false;
     let settled = false;
     let spawnErr: NodeJS.ErrnoException | undefined;
+
+    const terminateChild = () => {
+      killed = true;
+      if (process.platform === "win32" && child.pid) {
+        try {
+          const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          killer.on("error", () => {});
+          killer.unref();
+        } catch {
+          // fallback to child.kill below
+        }
+      }
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore already exited child
+      }
+      setTimeout(() => {
+        if (!settled) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      }, 2000).unref();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      terminateChild();
+    };
 
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      resolve({ stdout, stderr, code, killed, timedOut, error: spawnErr });
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve({ stdout, stderr, code, killed, timedOut, aborted, error: spawnErr });
     };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
 
     const timer =
       options.timeout && options.timeout > 0
         ? setTimeout(() => {
             timedOut = true;
-            killed = true;
-            child.kill("SIGTERM");
-            setTimeout(() => {
-              if (!settled) child.kill("SIGKILL");
-            }, 2000).unref();
+            terminateChild();
           }, options.timeout)
         : undefined;
 
@@ -667,8 +711,7 @@ export function spawnAgentFile(
     child.stdout?.on("data", (chunk: string) => {
       totalBytes += Buffer.byteLength(chunk, "utf8");
       if (totalBytes > maxBuffer) {
-        killed = true;
-        child.kill("SIGTERM");
+        terminateChild();
         return;
       }
       stdout += chunk;
@@ -678,8 +721,7 @@ export function spawnAgentFile(
     child.stderr?.on("data", (chunk: string) => {
       totalBytes += Buffer.byteLength(chunk, "utf8");
       if (totalBytes > maxBuffer) {
-        killed = true;
-        child.kill("SIGTERM");
+        terminateChild();
         return;
       }
       stderr += chunk;

@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
+import { syncIntakeTicketFromWorkbench } from "@/lib/intake";
 import { withApiLogging } from "@/lib/logger";
 import {
   listRequirementPool,
   upsertRequirementPoolRecord,
 } from "@/lib/requirement-pool";
-import { readConfig } from "@/lib/storage";
 import type {
   RequirementPoolStatus,
   WorkflowState,
@@ -36,20 +36,26 @@ export const POST = withApiLogging("pool", async (req: Request) => {
     if (status === "suspended" && (!body?.snapshot || typeof body.snapshot !== "object")) {
       return NextResponse.json({ error: "缺少要挂起的需求进度数据" }, { status: 400 });
     }
-    if (status === "suspended" && !(await readConfig()).requirementStorageDir?.trim()) {
-      return NextResponse.json(
-        { error: "请先在「设置 → 知识库」中配置需求本地存放目录，再挂起需求" },
-        { status: 400 }
-      );
-    }
 
     const result = await upsertRequirementPoolRecord({
       id: typeof body.id === "string" ? body.id : undefined,
+      intakeTicketId:
+        typeof body.snapshot?.intakeTicketId === "string"
+          ? body.snapshot.intakeTicketId
+          : undefined,
       title,
       status,
       snapshot: status === "suspended" ? body.snapshot : null,
       unlockedSteps: Array.isArray(body.unlockedSteps) ? body.unlockedSteps : undefined,
     });
+
+    if (status === "suspended") {
+      await syncIntakeTicketFromWorkbench({
+        poolId: result.meta.id,
+        intakeTicketId: result.meta.intakeTicketId,
+        status: "suspended",
+      }).catch(() => false);
+    }
 
     return NextResponse.json(result);
   } catch (err) {

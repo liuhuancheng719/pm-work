@@ -2,6 +2,13 @@
 
 所有重要功能改动与发版记录按时间倒序记录在此文件，配合 Git 提交历史使用。
 
+## [v0.2.8] - 2026-12-25
+
+### 新增与优化
+- **钉钉文档导出（MCP）**：新增钉钉 MCP 接入与配置面板（`DingtalkMcpPanel`、`/api/dingtalk-mcp`、`/api/workflow/prd/dingtalk`）及 `fill-dingtalk-doc` 技能脚本，支持将 PRD 导出至钉钉在线文档并优化 Markdown 导出。
+- **审查与门禁互动修复**：新增修复建议选项（`/api/workflow/prd/fix-options`）与一键应用修改（`/api/workflow/prd/apply-fix`）；AI 审查与需求门禁支持 SSE 流式进度显示与取消联动。
+- **稳定性与安全加固**：新增 `src/lib/json-store.ts` 统一原子 JSON 写入，完善历史记录、需求池、草稿、SSE、中间件、浏览器渲染与本地归档等可靠性细节。
+
 ## [v0.2.7] - 2026-12-16
 
 ### 新增与优化

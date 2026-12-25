@@ -463,14 +463,20 @@ export function hydrateWorkflowState(
     parsed.enableLocalKnowledge === true
       ? [LEGACY_LOCAL_KNOWLEDGE_BASE_ID]
       : fallback.enabledKnowledgeBaseIds ?? [];
+  const intakeTicketId =
+    asString(parsed.intakeTicketId, fallback.intakeTicketId ?? "").trim() || undefined;
   return {
     title: rawTitle === DEFAULT_WORKFLOW_TITLE ? "" : rawTitle,
     historyId: asString(parsed.historyId, fallback.historyId),
     poolId: asString(parsed.poolId, fallback.poolId),
+    ...(intakeTicketId ? { intakeTicketId } : {}),
     currentStep: asWorkflowStep(parsed.currentStep, fallback.currentStep),
 
     requirement: asString(parsed.requirement, fallback.requirement),
     clarification: parseClarification(parsed.clarification, fallback.clarification),
+    enabledMcpIds: Array.isArray(parsed.enabledMcpIds)
+      ? parsed.enabledMcpIds.filter((id): id is string => typeof id === "string")
+      : fallback.enabledMcpIds ?? [],
     enableCodeMatch: asBoolean(parsed.enableCodeMatch, fallback.enableCodeMatch),
     codeDir: asString(parsed.codeDir, fallback.codeDir),
     codeMatchResult: parseCodeMatchResult(parsed.codeMatchResult, fallback.codeMatchResult),

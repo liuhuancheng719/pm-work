@@ -323,13 +323,6 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     setPool(next);
   }
   useEffect(() => {
-    if (!helpdeskConfigured) {
-      poolReceived.current = false;
-      setPool(null);
-      setSel(null);
-      setLoadError(false);
-      return;
-    }
     // The initial read supplies the global badge, including on a workbench-first visit.
     if (!active && poolReceived.current) return;
     const version = mutationVersion.current;
@@ -344,18 +337,14 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
       }
     }).catch(err => { if (!abort.signal.aborted) { inform(err); setLoadError(true); } });
     return () => abort.abort();
-  }, [active, helpdeskConfigured, loadAttempt]);
-  const tickets = helpdeskConfigured ? (pool?.tickets ?? []) : [];
+  }, [active, loadAttempt]);
+  const tickets = pool?.tickets ?? [];
   const counts = { active: 0, suspended: 0, completed: 0, rejected: 0, all: tickets.length };
   for (const t of tickets) counts[bucket(t.pool_status)]++;
   const poolReady = pool !== null;
   useEffect(() => {
-    if (!helpdeskConfigured) {
-      onActiveCountChange?.(0);
-      return;
-    }
     if (poolReady) onActiveCountChange?.(counts.active);
-  }, [helpdeskConfigured, poolReady, counts.active, onActiveCountChange]);
+  }, [poolReady, counts.active, onActiveCountChange]);
   const close = useCallback(() => {
     setDrawerOpen(false);
     setSel(prev => prev && { ...prev, stage: null });
@@ -482,36 +471,24 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
     });
   }
 
-  if (!helpdeskConfigured) {
-    return (
-      <section
-        aria-label="接单台"
-        className="flex min-h-[460px] flex-col items-center justify-center rounded-[20px] border border-white/80 bg-white/55 px-6 py-16 text-center backdrop-blur-xl"
-        style={{
-          boxShadow:
-            "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 12px 32px rgba(15, 23, 42, 0.05)",
-        }}
-      >
-        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-black/[0.08] bg-white text-[#18181b] shadow-xs">
-          <Settings2 className="h-5 w-5" />
+  return <div className="flex min-w-0 flex-col gap-5">
+    {!helpdeskConfigured && (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-black/[0.08] bg-white/65 px-4 py-2.5 text-xs text-[#52525b] backdrop-blur-xl">
+        <div className="flex items-center gap-2">
+          <Settings2 className="h-3.5 w-3.5 shrink-0 text-[#18181b]" />
+          <span>
+            当前未配置 Helpdesk 自动拉单，仍可直接手动创建需求或通过对外 MCP 接收工单。
+          </span>
         </div>
-        <h2 className="text-base font-semibold text-[#18181b]">请先配置 Helpdesk</h2>
-        <p className="mt-2 max-w-md text-xs leading-relaxed text-[#71717a]">
-          接单台流程为「需求来源 → 代码助手匹配分析 → 流向工作台」。请先在设置中填写你的姓名和 Helpdesk API Key。
-        </p>
         <button
           type="button"
           onClick={() => onOpenSettings("helpdesk")}
-          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#18181b] px-5 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_rgba(15,23,42,0.14)] transition hover:bg-[#27272a]"
+          className="inline-flex items-center gap-1 font-semibold text-[#18181b] underline decoration-black/25 underline-offset-4 transition hover:decoration-black"
         >
-          <Settings2 className="h-3.5 w-3.5" />
-          <span>前往配置 Helpdesk</span>
+          <span>去配置 Helpdesk</span>
         </button>
-      </section>
-    );
-  }
-
-  return <div className="flex min-w-0 flex-col gap-5">
+      </div>
+    )}
     <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
       <div className="min-w-0 flex-1">
         <LiquidFilterBar
@@ -553,10 +530,11 @@ export function IntakeDesk({ active = true, helpdeskConfigured, onOpenSettings, 
           type="button"
           disabled={!!busy || !pool}
           onClick={sync}
+          title={helpdeskConfigured ? "从 Helpdesk 同步最新需求工单" : "请先配置姓名和 Helpdesk API Key"}
           className="flex h-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/90 bg-white/75 px-3.5 text-xs font-semibold text-[#18181b] shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
         >
           <RefreshCw className={`h-3.5 w-3.5 shrink-0 text-[#52525b] ${busy === "sync" ? "animate-spin" : ""}`} />
-          <span>{busy === "sync" ? "同步中…" : "同步 Helpdesk"}</span>
+          <span>{busy === "sync" ? "同步中…" : helpdeskConfigured ? "同步 Helpdesk" : "配置 Helpdesk"}</span>
         </button>
       </div>
     </div>

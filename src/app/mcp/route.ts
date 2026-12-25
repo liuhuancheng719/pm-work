@@ -17,7 +17,7 @@ const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 const INTAKE_TOOLS = [
   {
     name: "submit_demand",
-    description: "将外部需求提交至接单台第一级。",
+    description: "将外部需求提交至接单台第一级（自动触发代码知识库初筛）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -31,8 +31,32 @@ const INTAKE_TOOLS = [
     },
   },
   {
+    name: "create_requirement",
+    description:
+      "创建需求并推入 PM Work（默认进入接单台；设置 directToWorkbench=true 时直接进入工作台需求池，支持附带 clarification 澄清问答记录）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "需求标题" },
+        content: { type: "string", description: "需求正文内容" },
+        source: { type: "string", description: "来源渠道（可选）" },
+        submitter: { type: "string", description: "提报人（可选）" },
+        module: { type: "string", description: "所属模块（可选）" },
+        directToWorkbench: {
+          type: "boolean",
+          description: "为 true 时跳过接单台直接进入工作台需求池",
+        },
+        clarification: {
+          type: "object",
+          description: "可选的已完成澄清问答记录 { complete: boolean, rounds: ClarificationAnswer[][] }",
+        },
+      },
+      required: ["title", "content"],
+    },
+  },
+  {
     name: "list_demands",
-    description: "查询接单台工单及流转进度。",
+    description: "查询接单台工单及全流程状态进度。",
     inputSchema: {
       type: "object",
       properties: { source_type: { type: "string", enum: ["helpdesk", "other"] } },

@@ -38,6 +38,8 @@ export interface Step4PrdProps {
   contextSummary: string[];
   busy: string;
   prdElapsedMs?: number;
+  prdOutputChars?: number;
+  onCancelGenerate?: () => void;
   copiedPrd: boolean;
   expandedModule: string | null;
   onToggleExpand: (moduleId: string) => void;
@@ -99,6 +101,8 @@ export function Step4Prd({
   contextSummary,
   busy,
   prdElapsedMs,
+  prdOutputChars,
+  onCancelGenerate,
   copiedPrd,
   expandedModule,
   onToggleExpand,
@@ -283,14 +287,26 @@ export function Step4Prd({
             )}
           </div>
           {isGenerating ? (
-            <div className="mt-4 flex flex-col items-center gap-1.5">
+            <div className="mt-4 flex flex-col items-center gap-2">
               <p className="text-sm font-medium text-[#18181b]">
                 正在生成 PRD，请耐心等候...
               </p>
               {typeof prdElapsedMs === "number" && (
                 <span className="text-xs tabular-nums text-[#71717a]">
                   已耗时 {Math.max(0, Math.floor(prdElapsedMs / 1000))}s
+                  {typeof prdOutputChars === "number" && prdOutputChars > 0
+                    ? ` · 已接收 ${prdOutputChars} 字`
+                    : ""}
                 </span>
+              )}
+              {onCancelGenerate && (
+                <button
+                  type="button"
+                  onClick={onCancelGenerate}
+                  className="mac-btn-secondary mt-1 px-3.5 py-1.5 text-xs"
+                >
+                  取消生成
+                </button>
               )}
             </div>
           ) : (

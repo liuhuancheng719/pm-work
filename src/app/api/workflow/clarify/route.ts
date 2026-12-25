@@ -57,17 +57,27 @@ export const POST = withApiLogging("workflow/clarify", async (req: Request) => {
       .filter(Boolean)
       .join("\n\n");
 
-    const execute = async (onProgress?: (event: AgentProgressEvent) => void) => {
-      const result = await generateWithAgent(prompt, [], { onProgress });
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
+      const result = await generateWithAgent(prompt, [], {
+        onProgress,
+        signal: signal ?? req.signal,
+      });
       const newQuestions = parseClarificationQuestions(result, answered);
       return { questions: newQuestions };
     };
 
     if (wantsEventStream(req)) {
-      return createSseResponse((emit) => execute(emit), "正在梳理澄清问题");
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        "正在梳理澄清问题",
+        req.signal
+      );
     }
 
-    return NextResponse.json(await execute());
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     return NextResponse.json(
       {

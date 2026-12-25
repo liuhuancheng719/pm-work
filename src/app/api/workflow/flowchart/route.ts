@@ -120,9 +120,16 @@ export const POST = withApiLogging("workflow/flowchart", async (req: Request) =>
       userContent,
     ].join("\n\n");
 
-    const execute = async (onProgress?: (event: AgentProgressEvent) => void) => {
+    const execute = async (
+      onProgress?: (event: AgentProgressEvent) => void,
+      signal?: AbortSignal
+    ) => {
       const mermaid = stripMermaidFence(
-        await generateWithAgent(prompt, [], { timeoutMs: 240_000, onProgress })
+        await generateWithAgent(prompt, [], {
+          timeoutMs: 240_000,
+          onProgress,
+          signal: signal ?? req.signal,
+        })
       );
       if (!MERMAID_HEADER_RE.test(stripLeadingMermaidDirectives(mermaid))) {
         throw new Error("AI 代理返回的内容不是可预览的 Mermaid 流程图，请重试");
@@ -151,10 +158,14 @@ export const POST = withApiLogging("workflow/flowchart", async (req: Request) =>
     };
 
     if (wantsEventStream(req)) {
-      return createSseResponse((emit) => execute(emit), "正在生成业务流程图");
+      return createSseResponse(
+        (emit, signal) => execute(emit, signal),
+        "正在生成业务流程图",
+        req.signal
+      );
     }
 
-    return NextResponse.json(await execute());
+    return NextResponse.json(await execute(undefined, req.signal));
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "生成流程图失败" },
