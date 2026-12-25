@@ -118,7 +118,14 @@ try {
         return
     }
 
-    & $Iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutputDir=$DistDir" 'win-app/installer.iss'
+    $BundledChineseIsl = Join-Path (Split-Path -LiteralPath $Iscc -Parent) 'Languages/ChineseSimplified.isl'
+    $ChineseLangFile = if (Test-Path -LiteralPath $BundledChineseIsl -PathType Leaf) {
+        'compiler:Languages\ChineseSimplified.isl'
+    } else {
+        'Languages\ChineseSimplified.isl'
+    }
+
+    & $Iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutputDir=$DistDir" "/DChineseLangFile=$ChineseLangFile" 'win-app/installer.iss'
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
     $Installer = Join-Path $DistDir "$AssetBase-setup.exe"
     if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) { throw "Installer was not generated: $Installer" }

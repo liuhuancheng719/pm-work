@@ -7,6 +7,9 @@
 #ifndef OutputDir
   #define OutputDir "..\dist-win"
 #endif
+#ifndef ChineseLangFile
+  #define ChineseLangFile "Languages\ChineseSimplified.isl"
+#endif
 
 [Setup]
 AppId={{8E6F4E7B-5C3F-4D3A-9C74-9D08706D776B}
@@ -30,7 +33,7 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "{#ChineseLangFile}"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

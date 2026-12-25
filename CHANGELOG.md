@@ -2,6 +2,12 @@
 
 所有重要功能改动与发版记录按时间倒序记录在此文件，配合 Git 提交历史使用。
 
+## [v0.2.9] - 2026-12-25
+
+### 新增与优化
+- **Windows 安装向导全简体中文汉化**：`win-app/installer.iss` 接入简体中文语言包（`win-app/Languages/ChineseSimplified.isl`），`scripts/build-win.ps1` 自动适配内置或仓库自带中文语言包，安装、卸载与升级提示界面全中文展示。
+- **PRD 写作规范参考文档更新**：同步更新 `.agents/skills/zh-prd-writing-standard/references/` 下的写作原则、结构模板、审查清单与个人配置参考。
+
 ## [v0.2.8] - 2026-12-25
 
 ### 新增与优化
