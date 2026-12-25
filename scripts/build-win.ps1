@@ -118,7 +118,7 @@ try {
         return
     }
 
-    $BundledChineseIsl = Join-Path (Split-Path -LiteralPath $Iscc -Parent) 'Languages/ChineseSimplified.isl'
+    $BundledChineseIsl = Join-Path ([IO.Path]::GetDirectoryName($Iscc)) 'Languages/ChineseSimplified.isl'
     $ChineseLangFile = if (Test-Path -LiteralPath $BundledChineseIsl -PathType Leaf) {
         'compiler:Languages\ChineseSimplified.isl'
     } else {
