@@ -41,6 +41,12 @@ type SaveState = "idle" | "dirty" | "saving" | "saved";
 
 const PAGE_SIZE = 6;
 
+function extractTitleFromMarkdown(markdown: string, fallback: string): string {
+  const match = markdown.match(/^#\s+(.+)$/m);
+  const extracted = match?.[1]?.replace(/[*_`~]/g, "").trim();
+  return extracted ? extracted.slice(0, 120) : fallback;
+}
+
 function formatTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
@@ -64,6 +70,7 @@ export function PrdHistoryModal({
   onPreviewImage,
 }: PrdHistoryModalProps) {
   const [activeRecord, setActiveRecord] = useState<PrdHistoryRecord | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
   const [draftMarkdown, setDraftMarkdown] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
@@ -87,6 +94,7 @@ export function PrdHistoryModal({
   useEffect(() => {
     if (!open) {
       setActiveRecord(null);
+      setDraftTitle("");
       setDraftMarkdown("");
       setSaveState("idle");
       setLoadingDetailId(null);
@@ -101,15 +109,29 @@ export function PrdHistoryModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  async function persistChanges(markdownToSave: string): Promise<boolean> {
+  async function persistChanges(
+    markdownToSave: string,
+    titleOverride?: string
+  ): Promise<boolean> {
     if (!activeRecord) return true;
-    if (markdownToSave === activeRecord.prdMarkdown) {
-      setSaveState("idle");
-      return true;
-    }
     if (!markdownToSave.trim()) {
       setError("PRD 文档内容不能为空");
       return false;
+    }
+
+    const trimmedDraftTitle = (titleOverride ?? draftTitle).trim();
+    const nextTitle =
+      trimmedDraftTitle && trimmedDraftTitle !== activeRecord.title
+        ? trimmedDraftTitle.slice(0, 120)
+        : markdownToSave !== activeRecord.prdMarkdown
+          ? extractTitleFromMarkdown(markdownToSave, activeRecord.title)
+          : activeRecord.title;
+    if (
+      markdownToSave === activeRecord.prdMarkdown &&
+      nextTitle === activeRecord.title
+    ) {
+      setSaveState("idle");
+      return true;
     }
 
     setSaveState("saving");
@@ -120,7 +142,7 @@ export function PrdHistoryModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: activeRecord.id,
-          title: activeRecord.title,
+          title: nextTitle,
           prdMarkdown: markdownToSave,
           markers: activeRecord.markers,
         }),
@@ -136,10 +158,12 @@ export function PrdHistoryModal({
               ...prev,
               title: updatedMeta.title,
               updatedAt: updatedMeta.updatedAt,
+              ...(updatedMeta.completedAt ? { completedAt: updatedMeta.completedAt } : {}),
               prdMarkdown: markdownToSave,
             }
           : prev
       );
+      setDraftTitle(updatedMeta.title);
       setSaveState("saved");
       onUpdated?.(updatedMeta, markdownToSave);
       return true;
@@ -153,17 +177,18 @@ export function PrdHistoryModal({
   useEffect(() => {
     if (!open || !activeRecord || saveState !== "dirty") return;
     const timer = window.setTimeout(() => {
-      void persistChanges(draftMarkdown);
+      void persistChanges(draftMarkdown, draftTitle);
     }, 800);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, activeRecord?.id, draftMarkdown, saveState]);
+  }, [open, activeRecord?.id, draftMarkdown, draftTitle, saveState]);
 
   async function handleBackToList() {
     if (saveState === "dirty") {
-      await persistChanges(draftMarkdown);
+      await persistChanges(draftMarkdown, draftTitle);
     }
     setActiveRecord(null);
+    setDraftTitle("");
     setDraftMarkdown("");
     setSaveState("idle");
     setConfirmDeleteId(null);
@@ -225,6 +250,7 @@ export function PrdHistoryModal({
         throw new Error(json.error || "加载文档失败");
       }
       setActiveRecord(json.record);
+      setDraftTitle(json.record.title);
       setDraftMarkdown(json.record.prdMarkdown);
       setSaveState("idle");
       setViewMode("preview");
@@ -304,7 +330,7 @@ export function PrdHistoryModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] px-5 py-3.5">
           {activeRecord ? (
             <>
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleBackToList()}
@@ -313,9 +339,40 @@ export function PrdHistoryModal({
                   <ArrowLeft className="h-3.5 w-3.5" />
                   返回列表
                 </button>
-                <h2 className="truncate text-sm font-semibold text-[#18181b]">
-                  {activeRecord.title}
-                </h2>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={draftTitle}
+                  aria-label="编辑文档标题"
+                  title="点击直接修改标题"
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDraftTitle(next);
+                    const unchanged =
+                      next.trim() === activeRecord.title &&
+                      draftMarkdown === activeRecord.prdMarkdown;
+                    setSaveState(unchanged ? "idle" : "dirty");
+                  }}
+                  onBlur={() => {
+                    if (draftTitle.trim() && draftTitle.trim() !== activeRecord.title) {
+                      void persistChanges(draftMarkdown, draftTitle);
+                    } else if (!draftTitle.trim()) {
+                      setDraftTitle(activeRecord.title);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      setDraftTitle(activeRecord.title);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="输入文档标题"
+                  className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[#18181b] transition hover:border-black/[0.1] hover:bg-white/60 focus:border-[#007aff]/40 focus:bg-white focus:outline-none"
+                />
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -411,7 +468,7 @@ export function PrdHistoryModal({
                     className="mac-btn-primary h-8 px-3 text-xs"
                   >
                     <ArrowDownToLine className="h-3.5 w-3.5" />
-                    载入工作台迭代
+                    重新修改
                   </button>
                 )}
 
@@ -473,7 +530,9 @@ export function PrdHistoryModal({
                 }}
                 onCommit={(next) => {
                   setDraftMarkdown(next);
-                  void persistChanges(next);
+                  if (next !== activeRecord.prdMarkdown) {
+                    void persistChanges(next);
+                  }
                 }}
               />
             ) : (
@@ -557,7 +616,7 @@ export function PrdHistoryModal({
                             )}
                           </div>
                           <div className="mt-0.5 text-[11px] text-[#71717a]">
-                            {formatTime(item.updatedAt)}
+                            {formatTime(item.completedAt || item.updatedAt)}
                           </div>
                         </div>
                       </button>

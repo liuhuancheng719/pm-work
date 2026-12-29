@@ -5,9 +5,11 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  EditorContent, Node, NodeViewWrapper, ReactNodeViewRenderer, useEditor,
+  EditorContent, Extension, Node, NodeViewWrapper, ReactNodeViewRenderer, useEditor,
   type Editor, type NodeViewProps,
 } from "@tiptap/react";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
 import { TextStyle, FontSize } from "@tiptap/extension-text-style";
@@ -126,6 +128,43 @@ const PrdImage = Node.create({
   },
 });
 
+const PENDING_CONFIRM_KEYWORD = "待确认";
+
+function findPendingConfirmRanges(doc: Editor["state"]["doc"]): { from: number; to: number }[] {
+  const ranges: { from: number; to: number }[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    let idx = node.text.indexOf(PENDING_CONFIRM_KEYWORD);
+    while (idx !== -1) {
+      ranges.push({
+        from: pos + idx,
+        to: pos + idx + PENDING_CONFIRM_KEYWORD.length,
+      });
+      idx = node.text.indexOf(PENDING_CONFIRM_KEYWORD, idx + PENDING_CONFIRM_KEYWORD.length);
+    }
+  });
+  return ranges;
+}
+
+const PendingConfirmHighlight = Extension.create({
+  name: "pendingConfirmHighlight",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("pendingConfirmHighlight"),
+        props: {
+          decorations(state) {
+            const decorations = findPendingConfirmRanges(state.doc).map(({ from, to }) =>
+              Decoration.inline(from, to, { class: styles.pendingConfirm })
+            );
+            return DecorationSet.create(state.doc, decorations);
+          },
+        },
+      }),
+    ];
+  },
+});
+
 const extensions = [
   StarterKit.configure({ link: false, underline: false }),
   Underline, TextStyle, FontSize, Color,
@@ -143,6 +182,7 @@ const extensions = [
   Table.configure({ renderWrapper: true }), TableRow, TableHeader, TableCell,
   Placeholder.configure({ placeholder: "输入正文，或键入 / 插入内容" }),
   PrdImage,
+  PendingConfirmHighlight,
 ];
 
 function normalizeForMatch(text: string) {
@@ -403,6 +443,17 @@ export function PrdPreview({
     event.stopPropagation();
   }
 
+  const pendingIndexRef = useRef(-1);
+  const pendingRanges = editor ? findPendingConfirmRanges(editor.state.doc) : [];
+
+  function jumpToNextPending() {
+    if (!editor || pendingRanges.length === 0) return;
+    const nextIdx = (pendingIndexRef.current + 1) % pendingRanges.length;
+    pendingIndexRef.current = nextIdx;
+    const range = pendingRanges[nextIdx];
+    editor.chain().setTextSelection(range).scrollIntoView().run();
+  }
+
   return (
     <>
       {fullscreen && (
@@ -522,7 +573,22 @@ export function PrdPreview({
             </nav>
           )}
         </div>
-        {editor && <div className={styles.count}>{characterCount.toLocaleString("zh-CN")} 个字</div>}
+        {editor && (
+          <div className={styles.count}>
+            <span>{characterCount.toLocaleString("zh-CN")} 个字</span>
+            {pendingRanges.length > 0 && (
+              <button
+                type="button"
+                className={styles.pendingCountBtn}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={jumpToNextPending}
+                title="点击跳转到下一处「待确认」"
+              >
+                待确认 {pendingRanges.length} 处
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {editor && showSlash && (
         <CommandList ref={slashPopup} className={styles.slashMenu} commands={slashOptions} label="斜杠命令"

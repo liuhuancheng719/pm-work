@@ -77,6 +77,7 @@ import type {
   PrototypeCaptureItem,
   PublicMcpServerConfig,
   PublicWorkbenchConfig,
+  RequirementAttachment,
   RequirementPoolMeta,
   RequirementPoolRecord,
   RequirementStorageSyncResult,
@@ -86,6 +87,19 @@ import type {
 
 const DEFAULT_TITLE = "";
 type WorkspaceMode = "intake" | "workbench";
+
+function composeRequirementWithFiles(
+  requirement: string,
+  files?: RequirementAttachment[]
+): string {
+  if (!files || files.length === 0) return requirement;
+  return [
+    requirement.trim(),
+    ...files.map((file) => `### 附件：${file.name}\n\n${file.text}`),
+  ]
+    .filter(Boolean)
+    .join("\n\n---\n\n");
+}
 
 const STEPS: {
   step: WorkflowStep;
@@ -1057,8 +1071,12 @@ export function WorkbenchApp() {
 
   async function handleClarifyRequirement() {
     const requirement = state.requirement;
-    if (!requirement.trim()) {
-      showError("请先填写需求内容");
+    const effectiveRequirement = composeRequirementWithFiles(
+      requirement,
+      state.requirementFiles
+    );
+    if (!effectiveRequirement.trim()) {
+      showError("请先填写需求内容或上传参考文件");
       return;
     }
 
@@ -1078,7 +1096,12 @@ export function WorkbenchApp() {
       const localKnowledgeContext = formatCodeContext(localKbMatches);
       const json = await postWorkflowStream<{ questions?: unknown[] }>(
         "/api/workflow/clarify",
-        { requirement, answered, codeContext, localKnowledgeContext },
+        {
+          requirement: effectiveRequirement,
+          answered,
+          codeContext,
+          localKnowledgeContext,
+        },
         "正在梳理澄清问题"
       );
 
@@ -1182,7 +1205,7 @@ export function WorkbenchApp() {
         "/api/workflow/flowchart",
         {
           title: state.title.trim() || resolveRequirementTitle("", state.requirement),
-          requirement: state.requirement,
+          requirement: composeRequirementWithFiles(state.requirement, state.requirementFiles),
           codeSuggestions: codeContext,
           localKnowledgeContext,
           supplementedRequirement: useFeedback
@@ -1337,7 +1360,7 @@ export function WorkbenchApp() {
       }>(
         "/api/workflow/prototype",
         {
-          requirement: state.requirement,
+          requirement: composeRequirementWithFiles(state.requirement, state.requirementFiles),
           supplementedRequirement: state.supplementedRequirement,
           flowchartMermaid: state.flowchartMermaid,
           screenshots: state.selectedScreenshots.map(({ figure, name, previewUrl }) => ({
@@ -1500,10 +1523,14 @@ export function WorkbenchApp() {
         return null;
       }
 
-      setHistoryItems((prev) => [
-        savedMeta,
-        ...prev.filter((item) => item.id !== savedMeta.id),
-      ]);
+      setHistoryItems((prev) =>
+        [
+          savedMeta,
+          ...prev.filter((item) => item.id !== savedMeta.id),
+        ].sort((a, b) =>
+          (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt)
+        )
+      );
 
       if (json.isNew) {
         setUnreadHistoryCount((prev) => {
@@ -1593,20 +1620,24 @@ export function WorkbenchApp() {
   }
 
   function handleHistoryUpdated(updatedMeta: PrdHistoryMeta, updatedMarkdown: string) {
-    setHistoryItems((prev) => [
-      updatedMeta,
-      ...prev.filter((item) => item.id !== updatedMeta.id),
-    ]);
+    setHistoryItems((prev) =>
+      [
+        updatedMeta,
+        ...prev.filter((item) => item.id !== updatedMeta.id),
+      ].sort((a, b) =>
+        (b.completedAt || b.updatedAt).localeCompare(a.completedAt || a.updatedAt)
+      )
+    );
     setState((prev) => {
       if (prev.historyId !== updatedMeta.id) return prev;
       const syncedTitle = resolveRequirementTitle(
-        prev.title,
+        updatedMeta.title,
         prev.requirement,
         updatedMarkdown
       );
       lastSyncedHistoryRef.current = `${updatedMeta.id}::${syncedTitle}::${updatedMarkdown}`;
       setPrdSaveStatus("saved");
-      return { ...prev, prdMarkdown: updatedMarkdown };
+      return { ...prev, title: updatedMeta.title, prdMarkdown: updatedMarkdown };
     });
   }
 
@@ -1718,7 +1749,7 @@ export function WorkbenchApp() {
         mode === "gate" ? "/api/workflow/prd/gate-review" : "/api/workflow/prd/review",
         {
           title: requestTitle,
-          requirement: state.requirement,
+          requirement: composeRequirementWithFiles(state.requirement, state.requirementFiles),
           clarification: formatClarificationForPrompt(rounds),
           supplementedRequirement: state.supplementedRequirement,
           prdMarkdown: currentPrd,
@@ -2993,7 +3024,11 @@ export function WorkbenchApp() {
             </div>
         </div>
 
-        {streamProgress && !(state.currentStep === 4 && busy === "prd") && (
+        {streamProgress &&
+          !(
+            state.currentStep === 4 &&
+            (busy === "prd" || busy === "prd-gate-review")
+          ) && (
           <div
             className="mb-5 flex flex-col gap-1.5 rounded-[14px] border border-[#007aff]/25 bg-white/85 px-4 py-3 text-sm text-[#18181b] backdrop-blur-xl"
             style={{ boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)" }}
@@ -3128,6 +3163,10 @@ export function WorkbenchApp() {
                 requirement={state.requirement}
                 onRequirementChange={(requirement) =>
                   setState((prev) => ({ ...prev, requirement }))
+                }
+                requirementFiles={state.requirementFiles ?? []}
+                onRequirementFilesChange={(requirementFiles) =>
+                  setState((prev) => ({ ...prev, requirementFiles }))
                 }
                 renderPromptActions={renderPromptActions}
                 mcpServers={config.mcpServers}
@@ -3390,6 +3429,18 @@ export function WorkbenchApp() {
                 busy={busy}
                 prdElapsedMs={busy === "prd" ? streamProgress?.elapsedMs : undefined}
                 prdOutputChars={busy === "prd" ? streamProgress?.outputChars : undefined}
+                reviewElapsedMs={
+                  busy === "prd-review" ? streamProgress?.elapsedMs : undefined
+                }
+                reviewOutputChars={
+                  busy === "prd-review" ? streamProgress?.outputChars : undefined
+                }
+                gateElapsedMs={
+                  busy === "prd-gate-review" ? streamProgress?.elapsedMs : undefined
+                }
+                gateOutputChars={
+                  busy === "prd-gate-review" ? streamProgress?.outputChars : undefined
+                }
                 onCancelGenerate={cancelActiveStream}
                 copiedPrd={copiedPrd}
                 expandedModule={expandedModule}

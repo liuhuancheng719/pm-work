@@ -25,6 +25,9 @@ export interface PrdReviewPanelProps {
   variant?: "standard" | "gate";
   rounds: PrdReviewRound[];
   isReviewing: boolean;
+  elapsedMs?: number;
+  outputChars?: number;
+  onCancel?: () => void;
   disabled: boolean;
   activeIssueId: string | null;
   locateNotice: string;
@@ -84,6 +87,9 @@ export function PrdReviewPanel({
   variant = "standard",
   rounds,
   isReviewing,
+  elapsedMs,
+  outputChars,
+  onCancel,
   disabled,
   activeIssueId,
   locateNotice,
@@ -234,6 +240,23 @@ export function PrdReviewPanel({
         </div>
 
         <div className="flex items-center gap-2">
+          {isReviewing && typeof elapsedMs === "number" && (
+            <span className="text-[11px] tabular-nums text-[#71717a]">
+              已耗时 {Math.max(0, Math.floor(elapsedMs / 1000))}s
+              {typeof outputChars === "number" && outputChars > 0
+                ? ` · 已接收 ${outputChars} 字`
+                : ""}
+            </span>
+          )}
+          {isReviewing && onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-lg border border-black/[0.1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#52525b] transition hover:bg-[#f4f4f5] hover:text-[#18181b]"
+            >
+              取消
+            </button>
+          )}
           <button
             type="button"
             onClick={onRunReview}

@@ -276,6 +276,7 @@ export interface PrdHistoryMeta {
   title: string;
   createdAt: string;
   updatedAt: string;
+  completedAt?: string;
   completed?: boolean;
   hasSnapshot?: boolean;
   intakeTicketId?: string;
@@ -363,6 +364,14 @@ export interface PrdReviewRound {
   chainMetrics?: PrdChainMetrics;
 }
 
+export interface RequirementAttachment {
+  id: string;
+  name: string;
+  size: number;
+  ext: string;
+  text: string;
+}
+
 export interface WorkflowState {
   title: string;
   historyId: string;
@@ -372,6 +381,7 @@ export interface WorkflowState {
 
   // Step 1: Requirement clarification
   requirement: string;
+  requirementFiles?: RequirementAttachment[];
   clarification: {
     requirement: string;
     rounds: ClarificationAnswer[][];

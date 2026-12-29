@@ -15,10 +15,12 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Paperclip,
   Plug,
   RotateCcw,
   Settings,
   Sparkles,
+  X,
 } from "lucide-react";
 import { handleCardLightMove } from "@/components/ExpandDock";
 import type {
@@ -27,14 +29,37 @@ import type {
   KnowledgeBaseItem,
   PromptField,
   PublicMcpServerConfig,
+  RequirementAttachment,
   WorkflowState,
 } from "@/types/workbench";
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getFileBadge(ext: string): { label: string; className: string } {
+  const lower = ext.toLowerCase();
+  if (lower === "pdf") {
+    return { label: "PDF", className: "bg-red-50 text-red-600 border-red-200/70" };
+  }
+  if (lower === "docx") {
+    return { label: "DOCX", className: "bg-blue-50 text-blue-600 border-blue-200/70" };
+  }
+  if (lower === "md" || lower === "markdown") {
+    return { label: "MD", className: "bg-violet-50 text-violet-600 border-violet-200/70" };
+  }
+  return { label: "TXT", className: "bg-zinc-100 text-zinc-700 border-zinc-200/80" };
+}
 
 export interface Step1RequirementProps {
   title: string;
   onTitleChange: (value: string) => void;
   requirement: string;
   onRequirementChange: (value: string) => void;
+  requirementFiles?: RequirementAttachment[];
+  onRequirementFilesChange?: (files: RequirementAttachment[]) => void;
   renderPromptActions: (field: PromptField) => React.ReactNode;
   mcpServers: PublicMcpServerConfig[];
   enabledMcpIds: string[];
@@ -68,11 +93,16 @@ export interface Step1RequirementProps {
   listening: PromptField | null;
 }
 
+const MAX_UPLOAD_FILES = 10;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
 export function Step1Requirement({
   title,
   onTitleChange,
   requirement,
   onRequirementChange,
+  requirementFiles,
+  onRequirementFilesChange,
   renderPromptActions,
   mcpServers,
   enabledMcpIds,
@@ -103,8 +133,28 @@ export function Step1Requirement({
 }: Step1RequirementProps) {
   const roundTrack = useRef<HTMLDivElement | null>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [localFiles, setLocalFiles] = useState<RequirementAttachment[]>([]);
+  const [previewFile, setPreviewFile] = useState<RequirementAttachment | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
+  const uploadedFiles = requirementFiles ?? localFiles;
+  const updateUploadedFiles = (
+    updater: (prev: RequirementAttachment[]) => RequirementAttachment[]
+  ) => {
+    const next = updater(uploadedFiles);
+    if (onRequirementFilesChange) {
+      onRequirementFilesChange(next);
+    } else {
+      setLocalFiles(next);
+    }
+  };
   const rounds = clarification?.rounds ?? [];
   const roundCount = rounds.length;
   const totalQuestions = rounds.reduce((sum, round) => sum + round.length, 0);
@@ -112,7 +162,7 @@ export function Step1Requirement({
     (sum, round) => sum + round.filter((q) => q.answer.trim() && !q.skipped).length,
     0
   );
-  const hasRequirement = Boolean(requirement.trim());
+  const hasRequirement = Boolean(requirement.trim() || uploadedFiles.length > 0);
   const clarificationReady = Boolean(clarification?.complete && !clarificationStale);
   const skipDisabled = Boolean(busy || listening || !hasRequirement);
   const primaryDisabled = Boolean(
@@ -145,6 +195,228 @@ export function Step1Requirement({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [editorExpanded]);
+
+  useEffect(() => {
+    return () => {
+      if (uploadNoticeTimerRef.current) {
+        clearTimeout(uploadNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  function flashUploadNotice(kind: "ok" | "error", text: string) {
+    setUploadNotice({ kind, text });
+    if (uploadNoticeTimerRef.current) {
+      clearTimeout(uploadNoticeTimerRef.current);
+    }
+    uploadNoticeTimerRef.current = setTimeout(() => {
+      setUploadNotice(null);
+    }, 4000);
+  }
+
+  async function handleRequirementFileChange(
+    event: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const selectedFiles = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (selectedFiles.length === 0) return;
+
+    const remaining = MAX_UPLOAD_FILES - uploadedFiles.length;
+    if (remaining <= 0) {
+      flashUploadNotice("error", `最多支持上传 ${MAX_UPLOAD_FILES} 个文件`);
+      return;
+    }
+
+    const filesToProcess = selectedFiles.slice(0, remaining);
+    const exceededLimit = selectedFiles.length > remaining;
+
+    setUploadingFile(true);
+    const addedEntries: RequirementAttachment[] = [];
+    const errors: string[] = [];
+
+    try {
+      for (const file of filesToProcess) {
+        const lower = file.name.toLowerCase();
+        const dot = file.name.lastIndexOf(".");
+        const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : "";
+        const isDocx = lower.endsWith(".docx");
+        const isPdf = lower.endsWith(".pdf");
+        const isText =
+          lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt");
+
+        if (!isDocx && !isPdf && !isText) {
+          errors.push(`${file.name}（格式不支持）`);
+          continue;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          errors.push(`${file.name}（超过 10 MB）`);
+          continue;
+        }
+
+        try {
+          let extracted = "";
+          if (isDocx || isPdf) {
+            const form = new FormData();
+            form.append("file", file);
+            const res = await fetch("/api/workflow/parse-requirement-file", {
+              method: "POST",
+              body: form,
+            });
+            const json = (await res.json()) as { text?: string; error?: string };
+            if (!res.ok || !json.text) {
+              throw new Error(json.error || "解析失败");
+            }
+            extracted = json.text;
+          } else {
+            extracted = (await file.text()).replace(/\r\n/g, "\n").trim();
+            if (!extracted) {
+              throw new Error("内容为空");
+            }
+          }
+
+          addedEntries.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            name: file.name,
+            size: file.size,
+            ext: ext || "txt",
+            text: extracted,
+          });
+        } catch (err) {
+          errors.push(
+            `${file.name}（${err instanceof Error ? err.message : "解析失败"}）`
+          );
+        }
+      }
+
+      if (addedEntries.length > 0) {
+        updateUploadedFiles((prev) => [...prev, ...addedEntries]);
+      }
+
+      if (errors.length > 0 || exceededLimit) {
+        const parts: string[] = [];
+        if (addedEntries.length > 0) parts.push(`已添加 ${addedEntries.length} 个`);
+        if (exceededLimit) parts.push(`超出上限（最多 ${MAX_UPLOAD_FILES} 个）`);
+        if (errors.length > 0) parts.push(`失败：${errors.join("、")}`);
+        flashUploadNotice("error", parts.join("；"));
+      } else if (addedEntries.length === 1) {
+        flashUploadNotice("ok", `已添加 ${addedEntries[0].name}`);
+      } else if (addedEntries.length > 1) {
+        flashUploadNotice("ok", `已添加 ${addedEntries.length} 个文件`);
+      }
+    } finally {
+      setUploadingFile(false);
+    }
+  }
+
+  function renderUploadControl() {
+    const reachedLimit = uploadedFiles.length >= MAX_UPLOAD_FILES;
+    return (
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={Boolean(busy || uploadingFile || reachedLimit)}
+          title={
+            reachedLimit
+              ? `最多支持上传 ${MAX_UPLOAD_FILES} 个文件`
+              : `上传 .md / .txt / .docx / .pdf 文件（最多 ${MAX_UPLOAD_FILES} 个）`
+          }
+          aria-label="上传需求文件"
+          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-black/[0.08] bg-white/85 px-3 text-xs font-medium text-[#18181b] shadow-sm backdrop-blur-sm transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          {uploadingFile ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Paperclip className="h-3.5 w-3.5" />
+          )}
+          <span>{uploadingFile ? "解析中…" : "上传文件"}</span>
+          <span className="hidden text-[11px] font-normal text-[#71717a] sm:inline">
+            md / txt / docx / pdf
+          </span>
+          {uploadedFiles.length > 0 && (
+            <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#52525b]">
+              {uploadedFiles.length}/{MAX_UPLOAD_FILES}
+            </span>
+          )}
+        </button>
+        {uploadNotice && (
+          <span
+            role="status"
+            className={`max-w-[260px] truncate rounded-full px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm ${
+              uploadNotice.kind === "ok"
+                ? "bg-emerald-50/90 text-emerald-700"
+                : "bg-red-50/90 text-red-600"
+            }`}
+          >
+            {uploadNotice.text}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  function renderUploadedFilesList() {
+    if (uploadedFiles.length === 0) return null;
+    return (
+      <div className="mt-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[#52525b]">
+            已上传参考文件（{uploadedFiles.length}/{MAX_UPLOAD_FILES}）
+          </span>
+          <span className="text-[11px] text-[#71717a]">
+            点击卡片可预览内容，生成时自动作为上下文带入
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {uploadedFiles.map((item) => {
+            const badge = getFileBadge(item.ext);
+            return (
+              <div
+                key={item.id}
+                className="group relative flex items-center gap-3 rounded-xl border border-black/[0.08] bg-white/80 p-3 shadow-[0_1px_4px_rgba(15,23,42,0.04)] transition hover:border-black/[0.16] hover:bg-white"
+              >
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(item)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+                  title={`点击预览：${item.name}`}
+                >
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-[10px] font-bold tracking-wide ${badge.className}`}
+                  >
+                    {badge.label}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-[#18181b]">
+                      {item.name}
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#71717a]">
+                      <span>{formatFileSize(item.size)}</span>
+                      <span>·</span>
+                      <span>{item.text.length.toLocaleString("zh-CN")} 字</span>
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateUploadedFiles((prev) =>
+                      prev.filter((f) => f.id !== item.id)
+                    )
+                  }
+                  title="删除该文件"
+                  aria-label={`删除 ${item.name}`}
+                  className="shrink-0 rounded-full p-1 text-[#71717a] transition hover:bg-red-50 hover:text-red-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <section className="min-w-0 space-y-5">
@@ -194,19 +466,30 @@ export function Step1Requirement({
           </div>
         </div>
 
-        <div className="mac-input-shell relative mt-3">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".md,.markdown,.txt,.docx,.pdf"
+          multiple
+          className="hidden"
+          onChange={(event) => void handleRequirementFileChange(event)}
+        />
+
+        <div className="mac-input-shell mt-3 flex flex-col">
           <textarea
             id="requirement"
             rows={7}
             value={requirement}
             onChange={(event) => onRequirementChange(event.target.value)}
             placeholder="描述业务背景、目标、核心功能和已知规则"
-            className="block w-full resize-y rounded-2xl bg-transparent p-4 pb-12 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
+            className="block w-full resize-y rounded-t-2xl bg-transparent px-4 pt-4 pb-2 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
           />
-          <div className="absolute right-3 bottom-3 z-10">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-3">
+            {renderUploadControl()}
             {renderPromptActions("requirement")}
           </div>
         </div>
+        {renderUploadedFilesList()}
 
         {/* MCP & Local Knowledge Base Switches Card */}
         <div className="mac-subcard mt-4 divide-y divide-black/[0.06] px-3.5 sm:px-4">
@@ -812,15 +1095,16 @@ export function Step1Requirement({
               </div>
             </div>
 
-            <div className="relative flex min-h-0 flex-1">
+            <div className="flex min-h-0 flex-1 flex-col">
               <textarea
                 ref={expandedTextareaRef}
                 value={requirement}
                 onChange={(event) => onRequirementChange(event.target.value)}
                 placeholder="描述业务背景、目标、核心功能和已知规则"
-                className="min-h-0 w-full flex-1 resize-none bg-transparent px-5 py-4 pb-14 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none sm:px-6 sm:py-5 sm:pb-14"
+                className="min-h-0 w-full flex-1 resize-none bg-transparent px-5 pt-4 pb-2 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none sm:px-6 sm:pt-5"
               />
-              <div className="absolute right-4 bottom-4 z-10 sm:right-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-1 pb-3 sm:px-6">
+                {renderUploadControl()}
                 {renderPromptActions("requirement")}
               </div>
             </div>
@@ -834,6 +1118,42 @@ export function Step1Requirement({
               >
                 完成
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {previewFile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`预览文件：${previewFile.name}`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPreviewFile(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
+        >
+          <div className="mac-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden bg-white/95 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 border-b border-black/[0.08] px-5 py-3.5">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-[#18181b]">
+                  {previewFile.name}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#71717a]">
+                  {formatFileSize(previewFile.size)} ·{" "}
+                  {previewFile.text.length.toLocaleString("zh-CN")} 字（已提取纯文本）
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewFile(null)}
+                aria-label="关闭预览"
+                className="mac-btn-icon h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 text-sm leading-relaxed text-[#18181b]">
+              {previewFile.text}
             </div>
           </div>
         </div>

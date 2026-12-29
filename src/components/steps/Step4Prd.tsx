@@ -39,6 +39,10 @@ export interface Step4PrdProps {
   busy: string;
   prdElapsedMs?: number;
   prdOutputChars?: number;
+  reviewElapsedMs?: number;
+  reviewOutputChars?: number;
+  gateElapsedMs?: number;
+  gateOutputChars?: number;
   onCancelGenerate?: () => void;
   copiedPrd: boolean;
   expandedModule: string | null;
@@ -102,6 +106,10 @@ export function Step4Prd({
   busy,
   prdElapsedMs,
   prdOutputChars,
+  reviewElapsedMs,
+  reviewOutputChars,
+  gateElapsedMs,
+  gateOutputChars,
   onCancelGenerate,
   copiedPrd,
   expandedModule,
@@ -715,6 +723,9 @@ export function Step4Prd({
               variant="gate"
               rounds={prdGateRounds}
               isReviewing={isGateReviewing}
+              elapsedMs={gateElapsedMs}
+              outputChars={gateOutputChars}
+              onCancel={onCancelGenerate}
               disabled={!hasPrd || Boolean(busy)}
               activeIssueId={activeIssueId}
               locateNotice={locateNotice}

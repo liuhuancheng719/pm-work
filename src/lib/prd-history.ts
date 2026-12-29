@@ -62,6 +62,16 @@ function normalizeUnlockedSteps(value: unknown): WorkflowStep[] | undefined {
   return Array.from(set).sort((a, b) => a - b);
 }
 
+function getHistorySortTime(meta: PrdHistoryMeta): string {
+  return meta.completedAt || meta.updatedAt;
+}
+
+export function sortPrdHistoryItems(items: PrdHistoryMeta[]): PrdHistoryMeta[] {
+  return [...items].sort((a, b) =>
+    getHistorySortTime(b).localeCompare(getHistorySortTime(a))
+  );
+}
+
 function normalizeMeta(value: unknown): PrdHistoryMeta | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -81,11 +91,16 @@ function normalizeMeta(value: unknown): PrdHistoryMeta | null {
     typeof raw.intakeTicketId === "string" && raw.intakeTicketId.trim()
       ? raw.intakeTicketId.trim().slice(0, 80)
       : undefined;
+  const completedAt =
+    typeof raw.completedAt === "string" && raw.completedAt.trim()
+      ? raw.completedAt.trim()
+      : undefined;
   return {
     id: raw.id,
     title: raw.title,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
+    ...(completedAt ? { completedAt } : {}),
     ...(typeof raw.completed === "boolean" ? { completed: raw.completed } : {}),
     ...(hasSnapshot ? { hasSnapshot: true } : {}),
     ...(intakeTicketId ? { intakeTicketId } : {}),
@@ -98,10 +113,11 @@ export async function listPrdHistory(strict = false): Promise<PrdHistoryMeta[]> 
     const raw = await fs.readFile(INDEX_FILE, "utf-8");
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) throw new Error("历史 PRD 索引格式无效");
-    return parsed
-      .map(normalizeMeta)
-      .filter((item): item is PrdHistoryMeta => item !== null)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sortPrdHistoryItems(
+      parsed
+        .map(normalizeMeta)
+        .filter((item): item is PrdHistoryMeta => item !== null)
+    );
   } catch (err) {
     if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     return [];
@@ -174,6 +190,10 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
 
   const cleanTitle = input.title.trim().slice(0, 120) || "未命名需求";
   const completed = input.completed ?? existing?.completed;
+  const completedAt =
+    completed === true
+      ? existing?.completedAt ?? (existing?.completed ? existing.updatedAt : now)
+      : existing?.completedAt;
   const baseSnapshot =
     input.snapshot !== undefined ? input.snapshot : (existingRecord?.snapshot ?? null);
   const intakeTicketId =
@@ -189,7 +209,7 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
     ? {
         ...baseSnapshot,
         historyId: id,
-        title: baseSnapshot.title?.trim() ? baseSnapshot.title : cleanTitle,
+        title: cleanTitle,
         prdMarkdown: input.prdMarkdown,
         ...(intakeTicketId ? { intakeTicketId } : {}),
       }
@@ -197,11 +217,20 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
   const unlockedSteps =
     normalizeUnlockedSteps(input.unlockedSteps) ?? existingRecord?.unlockedSteps;
 
+  const contentUnchanged =
+    !isNew &&
+    existing &&
+    input.completed === undefined &&
+    input.snapshot === undefined &&
+    cleanTitle === existing.title &&
+    input.prdMarkdown === existingRecord?.prdMarkdown;
+
   const meta: PrdHistoryMeta = {
     id,
     title: cleanTitle,
     createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
+    updatedAt: contentUnchanged ? existing.updatedAt : now,
+    ...(completedAt ? { completedAt } : {}),
     ...(completed === undefined ? {} : { completed }),
     ...(mergedSnapshot ? { hasSnapshot: true } : {}),
     ...(intakeTicketId ? { intakeTicketId } : {}),
@@ -216,10 +245,10 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
 
   await writeJsonAtomic(recordFilePath(id), record);
 
-  const nextIndex = [
+  const nextIndex = sortPrdHistoryItems([
     meta,
     ...index.filter((item) => item.id !== id),
-  ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  ]);
   await writeJsonAtomic(INDEX_FILE, nextIndex);
 
   return { meta, isNew };
