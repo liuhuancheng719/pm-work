@@ -67,6 +67,7 @@ export interface Step4PrdProps {
   onToggleArchiveOnComplete?: (next: boolean) => void;
   prdArchiveDir?: string;
   onOpenMarkerPreview: (marker: AvailableMarker) => void;
+  onUploadPrdImages?: (files: File[]) => Promise<AvailableMarker[]>;
   prdSaveStatus?: "idle" | "dirty" | "saving" | "saved";
   onSavePrdNow?: (overrideMarkdown?: string) => void;
   prdGateRounds?: PrdReviewRound[];
@@ -128,6 +129,7 @@ export function Step4Prd({
   onToggleArchiveOnComplete,
   prdArchiveDir = "",
   onOpenMarkerPreview,
+  onUploadPrdImages,
   prdSaveStatus = "idle",
   onSavePrdNow,
   prdGateRounds = [],
@@ -765,6 +767,7 @@ export function Step4Prd({
                   editable={!busy}
                   onChange={onPrdChange}
                   onCommit={(nextMarkdown) => onSavePrdNow?.(nextMarkdown)}
+                  onUploadImages={onUploadPrdImages}
                   focusRequest={focusRequest}
                   onFocusHandled={handleFocusHandled}
                   onFullscreenChange={setPreviewFullscreen}

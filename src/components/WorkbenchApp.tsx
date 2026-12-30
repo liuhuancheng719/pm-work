@@ -37,6 +37,7 @@ import { Step1Requirement } from "@/components/steps/Step1Requirement";
 import { Step3Prototype } from "@/components/steps/Step3Prototype";
 import { Step4Prd } from "@/components/steps/Step4Prd";
 import { renderMermaidToPngDataUrl } from "@/lib/mermaid-export";
+import { readImageFileAsDataUrl } from "@/lib/prd-image-upload";
 import { SHOW_INTAKE_DESK } from "@/lib/feature-flags";
 import {
   exportPrdMarkdownWithInlineImages,
@@ -596,7 +597,7 @@ export function WorkbenchApp() {
 
   const availableMarkers = useMemo<AvailableMarker[]>(() => {
     const markers: AvailableMarker[] = [];
-    if (state.flowchartMermaid.trim()) {
+    if (state.flowchartMermaid.trim() || state.flowchartImageDataUrl.trim()) {
       markers.push({
         id: "flowchart",
         label: "业务流程图",
@@ -1568,6 +1569,54 @@ export function WorkbenchApp() {
       if (params.trackSaveStatus) setPrdSaveStatus("dirty");
       return null;
     }
+  }
+
+  async function handleUploadPrdImages(files: File[]): Promise<AvailableMarker[]> {
+    const imageFiles = files.filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) return [];
+    let maxFigure = Math.max(
+      nextScreenshotNumber.current - 1,
+      ...state.selectedScreenshots.map((s) => s.figure),
+      0
+    );
+    for (const match of state.prdMarkdown.matchAll(/\{\{\s*IMAGE\s*:\s*ref-(\d+)\s*\}\}/g)) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxFigure) maxFigure = n;
+    }
+
+    const newScreenshots: WorkflowState["selectedScreenshots"] = [];
+    const newMarkers: AvailableMarker[] = [];
+    for (const file of imageFiles) {
+      const dataUrl = await readImageFileAsDataUrl(file).catch(() => "");
+      if (!dataUrl) continue;
+      maxFigure += 1;
+      const figure = maxFigure;
+      const label = file.name
+        ? `参考截图 ${figure}（${file.name.replace(/\.[^.]+$/, "").slice(0, 24)}）`
+        : `参考截图 ${figure}`;
+      newScreenshots.push({
+        id: `prd-upload-${Date.now()}-${figure}`,
+        name: file.name || `参考截图 ${figure}`,
+        source: "upload",
+        previewUrl: dataUrl,
+        figure,
+        size: dataUrl.length,
+      });
+      newMarkers.push({
+        id: `ref-${figure}`,
+        label,
+        src: dataUrl,
+      });
+    }
+
+    if (newScreenshots.length === 0) return [];
+    nextScreenshotNumber.current = maxFigure + 1;
+    setState((prev) => ({
+      ...prev,
+      selectedScreenshots: [...prev.selectedScreenshots, ...newScreenshots],
+    }));
+    setPrdSaveStatus("dirty");
+    return newMarkers;
   }
 
   function handleSavePrdNow(overrideMarkdown?: string) {
@@ -2709,8 +2758,64 @@ export function WorkbenchApp() {
           prdMarkdown: record.prdMarkdown,
         };
 
+    // 从历史记录的 markers 补齐缺失的配图（兼容无 snapshot 的旧记录，或本地草稿曾降级清空媒体的记录）
+    let restoredFlowchartImage = baseState.flowchartImageDataUrl;
+    const restoredScreenshots = [...baseState.selectedScreenshots];
+    const restoredProtoCaptures = [...baseState.prototypeCaptures];
+    const existingFigures = new Set(restoredScreenshots.map((s) => s.figure));
+    const existingProtoIds = new Set(restoredProtoCaptures.map((c) => c.id));
+
+    for (const marker of record.markers ?? []) {
+      const src = marker.src?.trim();
+      if (!src) continue;
+      if (marker.id === "flowchart" || marker.isFlowchart) {
+        if (!restoredFlowchartImage.trim()) {
+          restoredFlowchartImage = src;
+        }
+        continue;
+      }
+      const refMatch = /^ref-(\d+)$/.exec(marker.id);
+      if (refMatch) {
+        const figure = Number.parseInt(refMatch[1], 10);
+        if (Number.isFinite(figure) && !existingFigures.has(figure)) {
+          existingFigures.add(figure);
+          restoredScreenshots.push({
+            id: `restored-ref-${figure}-${Date.now()}`,
+            name: marker.label || `参考截图 ${figure}`,
+            source: "upload",
+            previewUrl: src,
+            figure,
+            size: src.length,
+          });
+        }
+        continue;
+      }
+      if (!existingProtoIds.has(marker.id)) {
+        existingProtoIds.add(marker.id);
+        restoredProtoCaptures.push({
+          id: marker.id,
+          title: marker.label.replace(/^原型图\s*\d+[：:]\s*/, "") || marker.label || marker.id,
+          note: "",
+          dataUrl: src,
+        });
+      }
+    }
+    restoredScreenshots.sort((a, b) => a.figure - b.figure);
+
+    const restoredRequirement =
+      baseState.requirement.trim() ||
+      record.prdMarkdown
+        .replace(/\{\{\s*IMAGE\s*:[^}]+\}\}/g, "")
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+
     const nextState: WorkflowState = {
       ...baseState,
+      requirement: restoredRequirement,
+      flowchartImageDataUrl: restoredFlowchartImage,
+      selectedScreenshots: restoredScreenshots,
+      prototypeCaptures: restoredProtoCaptures,
       poolId: "",
       historyId: record.id,
       title: baseState.title.trim() ? baseState.title : record.title,
@@ -3496,6 +3601,7 @@ export function WorkbenchApp() {
                 onToggleArchiveOnComplete={handleToggleArchiveOnComplete}
                 prdArchiveDir={config.prdArchiveDir}
                 onOpenMarkerPreview={(marker) => void handleOpenMarkerPreview(marker)}
+                onUploadPrdImages={handleUploadPrdImages}
                 prdSaveStatus={prdSaveStatus}
                 onSavePrdNow={handleSavePrdNow}
                 prdGateRounds={state.prdGateRounds ?? []}

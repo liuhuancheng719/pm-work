@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import type { ChainedCommands, Editor } from "@tiptap/react";
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, ChevronDown, ChevronUp,
-  Code, Eraser, Heading1, Heading2, Heading3, Highlighter, Image, Italic,
+  Code, Eraser, Heading1, Heading2, Heading3, Highlighter, Image, ImagePlus, Italic,
   Link2, List, ListChecks, ListOrdered, Maximize2, Minimize2, Minus, Plus, Quote, Redo2,
   SquareCode, Strikethrough, Table2, Trash2, Underline, Undo2, WholeWord,
   type LucideIcon,
@@ -36,8 +36,25 @@ const insertCommands: InsertCommand[] = [
   { id: "divider", label: "分割线", keywords: "divider hr 分隔线", icon: Minus, outsideTable: true, run: (chain) => chain.setHorizontalRule().run() },
 ];
 
-export function getInsertCommands(markers: AvailableMarker[]): InsertCommand[] {
-  return [...insertCommands, ...markers.map((marker) => ({
+export function getInsertCommands(
+  markers: AvailableMarker[],
+  onPickLocalImage?: () => void
+): InsertCommand[] {
+  const uploadCommand: InsertCommand[] = onPickLocalImage
+    ? [{
+        id: "upload-local-image",
+        label: "上传本地图片",
+        keywords: "上传 图片 本地 配图 image upload photo",
+        icon: ImagePlus,
+        outsideTable: true,
+        run: (chain: ChainedCommands) => {
+          chain.run();
+          onPickLocalImage();
+          return true;
+        },
+      }]
+    : [];
+  return [...insertCommands, ...uploadCommand, ...markers.map((marker) => ({
     id: "image-" + marker.id,
     label: marker.label,
     keywords: "图片 配图 image " + marker.id,

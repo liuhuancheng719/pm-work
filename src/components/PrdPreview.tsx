@@ -27,6 +27,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { Braces, Eye, GitBranch, Image as ImageIcon, Minus, Plus, Trash2 } from "lucide-react";
 import type { AvailableMarker } from "@/types/workbench";
 import { isPrdImage, isPrdLink, markdownToPrdHtml, prdDocumentToMarkdown } from "@/lib/prd-editor-markdown";
+import { extractClipboardImageFiles, readImageFileAsDataUrl } from "@/lib/prd-image-upload";
 import { CommandList, PrdToolbar, getInsertCommands } from "./PrdToolbar";
 import styles from "./PrdPreview.module.css";
 
@@ -43,6 +44,7 @@ export interface PrdPreviewProps {
   editable?: boolean;
   onChange?: (nextMarkdown: string) => void;
   onCommit?: (nextMarkdown: string) => void;
+  onUploadImages?: (files: File[]) => Promise<AvailableMarker[]>;
   focusRequest?: PrdFocusRequest | null;
   onFocusHandled?: (matched: boolean) => void;
   onFullscreenChange?: (fullscreen: boolean) => void;
@@ -61,10 +63,17 @@ function PrdImageView({ node, deleteNode }: NodeViewProps) {
   const label = marker?.label || title || alt || (markerId ? "未匹配配图：" + markerId : "文档图片");
   const value = marker?.src || imageSrc || "";
   const src = isPrdImage(value) ? value : "";
+  const [imgError, setImgError] = useState(false);
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
   const token = markerId ? "{{IMAGE:" + markerId + "}}" : "![" + (alt || "") + "](" + value + ")";
   const Icon = marker?.isFlowchart ? GitBranch : ImageIcon;
-  const previewable = Boolean(src || marker?.isFlowchart);
-  const cardLabel = <><Icon size={15} aria-hidden="true" /><span>{label}</span></>;
+  const previewable = Boolean((src && !imgError) || marker?.isFlowchart);
+  const displayLabel = imgError
+    ? `${label}（外链无法加载，请截图粘贴或点「+ 插入 → 上传本地图片」）`
+    : label;
+  const cardLabel = <><Icon size={15} aria-hidden="true" /><span>{displayLabel}</span></>;
 
   return (
     <NodeViewWrapper as="span" className={styles.imageNode}>
@@ -78,7 +87,7 @@ function PrdImageView({ node, deleteNode }: NodeViewProps) {
             onClick={() => context?.onPreviewImage({ src, title: label, token })}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            {src && <img src={src} alt={label} loading="lazy" />}
+            {src && <img src={src} alt={label} loading="lazy" onError={() => setImgError(true)} />}
             <span className={styles.imageCaption}>{cardLabel}<Eye size={15} aria-hidden="true" /></span>
           </button>
         ) : <span className={styles.imageCaption}>{cardLabel}</span>}
@@ -220,7 +229,7 @@ function getSlashQuery(editor: Editor | null, editable: boolean) {
 }
 
 export function PrdPreview({
-  markdown, markers, onPreviewImage, editable = false, onChange, onCommit,
+  markdown, markers, onPreviewImage, editable = false, onChange, onCommit, onUploadImages,
   focusRequest = null, onFocusHandled, onFullscreenChange,
 }: PrdPreviewProps) {
   const canEdit = Boolean(editable && onChange);
@@ -228,12 +237,49 @@ export function PrdPreview({
   const root = useRef<HTMLElement>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   const slashPopup = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const onUploadImagesRef = useRef(onUploadImages);
+  onUploadImagesRef.current = onUploadImages;
+  const editorRef = useRef<Editor | null>(null);
   const handledFocus = useRef<number | null>(null);
   const highlight = useRef<{ element: HTMLElement; timer: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [tableBarPos, setTableBarPos] = useState<{ top: number; left: number } | null>(null);
+
+  async function insertLocalImageFiles(files: File[]) {
+    const instance = editorRef.current;
+    if (!instance || !instance.isEditable || files.length === 0) return;
+    const uploader = onUploadImagesRef.current;
+    if (uploader) {
+      const created = await uploader(files).catch(() => []);
+      if (!created.length) return;
+      instance
+        .chain()
+        .focus()
+        .insertContent(
+          created.map((marker) => ({
+            type: "paragraph",
+            content: [{ type: "prdImage", attrs: { markerId: marker.id } }],
+          }))
+        )
+        .run();
+      return;
+    }
+    const nodes: Array<{ type: "paragraph"; content: Array<{ type: "prdImage"; attrs: { src: string; alt: string } }> }> = [];
+    for (const file of files) {
+      const dataUrl = await readImageFileAsDataUrl(file).catch(() => "");
+      if (!dataUrl) continue;
+      nodes.push({
+        type: "paragraph",
+        content: [{ type: "prdImage", attrs: { src: dataUrl, alt: file.name || "上传图片" } }],
+      });
+    }
+    if (nodes.length > 0) {
+      instance.chain().focus().insertContent(nodes).run();
+    }
+  }
 
   useEffect(() => {
     onFullscreenChange?.(fullscreen);
@@ -258,6 +304,22 @@ export function PrdPreview({
     shouldRerenderOnTransaction: true,
     editorProps: {
       attributes: { role: "textbox", "aria-label": "PRD 文档", "aria-multiline": "true" },
+      handlePaste: (_view, event) => {
+        if (!canEdit) return false;
+        const imageFiles = extractClipboardImageFiles(event.clipboardData);
+        if (imageFiles.length === 0) return false;
+        event.preventDefault();
+        void insertLocalImageFiles(imageFiles);
+        return true;
+      },
+      handleDrop: (_view, event, _slice, moved) => {
+        if (!canEdit || moved) return false;
+        const imageFiles = extractClipboardImageFiles(event.dataTransfer);
+        if (imageFiles.length === 0) return false;
+        event.preventDefault();
+        void insertLocalImageFiles(imageFiles);
+        return true;
+      },
     },
     onCreate: ({ editor: instance }) => {
       source.current.canonical = prdDocumentToMarkdown(instance.getJSON());
@@ -274,6 +336,7 @@ export function PrdPreview({
   });
 
   useEffect(() => {
+    editorRef.current = editor;
     if (!editor) return;
     editor.setEditable(canEdit, false);
     editor.view.dom.setAttribute("aria-readonly", String(!canEdit));
@@ -373,7 +436,10 @@ export function PrdPreview({
     if (highlight.current) window.clearTimeout(highlight.current.timer);
   }, []);
 
-  const commands = useMemo(() => getInsertCommands(markers), [markers]);
+  const commands = useMemo(
+    () => getInsertCommands(markers, canEdit ? () => fileInputRef.current?.click() : undefined),
+    [markers, canEdit]
+  );
   const slash = getSlashQuery(editor, canEdit);
   const slashFrom = slash?.from;
   const slashText = slash?.query;
@@ -470,12 +536,30 @@ export function PrdPreview({
           if (canEdit) commit();
         }}>
         {editor && canEdit && (
-          <PrdToolbar
-            editor={editor}
-            commands={commands}
-            fullscreen={fullscreen}
-            onToggleFullscreen={() => setFullscreen((prev) => !prev)}
-          />
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(event) => {
+                const picked = Array.from(event.target.files ?? []).filter((f) =>
+                  f.type.startsWith("image/")
+                );
+                event.target.value = "";
+                if (picked.length > 0) {
+                  void insertLocalImageFiles(picked);
+                }
+              }}
+            />
+            <PrdToolbar
+              editor={editor}
+              commands={commands}
+              fullscreen={fullscreen}
+              onToggleFullscreen={() => setFullscreen((prev) => !prev)}
+            />
+          </>
         )}
       <div ref={scrollBodyRef} className={styles.scrollBody}>
         {inTable && tableBarPos && editor && (

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -19,8 +19,9 @@ import {
   X,
 } from "lucide-react";
 import { PrdPreview } from "@/components/PrdPreview";
+import { readImageFileAsDataUrl } from "@/lib/prd-image-upload";
 import { exportPrdMarkdownWithInlineImages } from "@/lib/prd-markdown-export";
-import type { PrdHistoryMeta, PrdHistoryRecord } from "@/types/workbench";
+import type { AvailableMarker, PrdHistoryMeta, PrdHistoryRecord } from "@/types/workbench";
 
 export interface PrdHistoryModalProps {
   open: boolean;
@@ -70,6 +71,8 @@ export function PrdHistoryModal({
   onPreviewImage,
 }: PrdHistoryModalProps) {
   const [activeRecord, setActiveRecord] = useState<PrdHistoryRecord | null>(null);
+  const activeMarkersRef = useRef<AvailableMarker[]>([]);
+  activeMarkersRef.current = activeRecord?.markers ?? [];
   const [draftTitle, setDraftTitle] = useState("");
   const [draftMarkdown, setDraftMarkdown] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -109,6 +112,45 @@ export function PrdHistoryModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  async function handleUploadHistoryImages(files: File[]): Promise<AvailableMarker[]> {
+    if (!activeRecord) return [];
+    const imageFiles = files.filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) return [];
+
+    let maxFigure = 0;
+    for (const m of activeMarkersRef.current) {
+      const match = /^ref-(\d+)$/.exec(m.id);
+      if (match) {
+        const n = Number.parseInt(match[1], 10);
+        if (Number.isFinite(n) && n > maxFigure) maxFigure = n;
+      }
+    }
+    for (const match of draftMarkdown.matchAll(/\{\{\s*IMAGE\s*:\s*ref-(\d+)\s*\}\}/g)) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxFigure) maxFigure = n;
+    }
+
+    const added: AvailableMarker[] = [];
+    for (const file of imageFiles) {
+      const dataUrl = await readImageFileAsDataUrl(file).catch(() => "");
+      if (!dataUrl) continue;
+      maxFigure += 1;
+      added.push({
+        id: `ref-${maxFigure}`,
+        label: file.name
+          ? `参考截图 ${maxFigure}（${file.name.replace(/\.[^.]+$/, "").slice(0, 24)}）`
+          : `参考截图 ${maxFigure}`,
+        src: dataUrl,
+      });
+    }
+    if (added.length === 0) return [];
+
+    const nextMarkers = [...activeMarkersRef.current, ...added];
+    activeMarkersRef.current = nextMarkers;
+    setActiveRecord((prev) => (prev ? { ...prev, markers: nextMarkers } : prev));
+    return added;
+  }
+
   async function persistChanges(
     markdownToSave: string,
     titleOverride?: string
@@ -144,7 +186,7 @@ export function PrdHistoryModal({
           id: activeRecord.id,
           title: nextTitle,
           prdMarkdown: markdownToSave,
-          markers: activeRecord.markers,
+          markers: activeMarkersRef.current,
         }),
       });
       const json = (await res.json()) as { meta?: PrdHistoryMeta; error?: string };
@@ -210,6 +252,7 @@ export function PrdHistoryModal({
     }
     onLoadToWorkbench({
       ...activeRecord,
+      markers: activeMarkersRef.current,
       prdMarkdown: draftMarkdown,
       ...(activeRecord.snapshot
         ? {
@@ -534,6 +577,7 @@ export function PrdHistoryModal({
                     void persistChanges(next);
                   }
                 }}
+                onUploadImages={handleUploadHistoryImages}
               />
             ) : (
               <textarea

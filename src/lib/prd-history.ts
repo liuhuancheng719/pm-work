@@ -30,7 +30,7 @@ function recordFilePath(id: string): string {
 function sanitizeMarkers(value: unknown): AvailableMarker[] {
   if (!Array.isArray(value)) return [];
   const result: AvailableMarker[] = [];
-  for (const item of value.slice(0, 20)) {
+  for (const item of value.slice(0, 50)) {
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
     if (typeof raw.id !== "string" || typeof raw.label !== "string") continue;
@@ -47,6 +47,56 @@ function sanitizeMarkers(value: unknown): AvailableMarker[] {
     result.push(marker);
   }
   return result;
+}
+
+const IMAGE_MARKER_RE = /\{\{\s*IMAGE\s*:\s*([^\s{}]+)\s*\}\}/g;
+
+function extractReferencedMarkerIds(markdown: string): Set<string> {
+  const ids = new Set<string>();
+  for (const match of markdown.matchAll(IMAGE_MARKER_RE)) {
+    const id = match[1]?.trim();
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * 更新历史记录时保护已有配图：
+ * 只要正文仍引用某个 {{IMAGE:id}}，且本次提交的 markers 缺失该 id 或缺少 src，
+ * 自动从旧记录中保留原图，避免草稿降级/旧记录重新载入时把历史配图误清空。
+ */
+function mergePreservedMarkers(
+  existingMarkers: AvailableMarker[] | undefined,
+  incomingMarkers: AvailableMarker[],
+  prdMarkdown: string
+): AvailableMarker[] {
+  if (!existingMarkers || existingMarkers.length === 0) {
+    return incomingMarkers;
+  }
+  const existingById = new Map(existingMarkers.map((m) => [m.id, m]));
+  const referencedIds = extractReferencedMarkerIds(prdMarkdown);
+
+  const merged = incomingMarkers.map((marker) => {
+    if (marker.src) return marker;
+    const prev = existingById.get(marker.id);
+    if (prev?.src) {
+      return {
+        ...prev,
+        ...marker,
+        src: prev.src,
+      };
+    }
+    return marker;
+  });
+
+  const presentIds = new Set(merged.map((m) => m.id));
+  for (const prev of existingMarkers) {
+    if (!presentIds.has(prev.id) && referencedIds.has(prev.id)) {
+      merged.push(prev);
+      presentIds.add(prev.id);
+    }
+  }
+  return merged.slice(0, 50);
 }
 
 function isWorkflowStep(v: unknown): v is WorkflowStep {
@@ -235,10 +285,15 @@ async function writePrdHistoryRecord(input: PrdHistoryUpsert): Promise<{
     ...(mergedSnapshot ? { hasSnapshot: true } : {}),
     ...(intakeTicketId ? { intakeTicketId } : {}),
   };
+  const mergedMarkers = mergePreservedMarkers(
+    existingRecord?.markers,
+    sanitizeMarkers(input.markers),
+    input.prdMarkdown
+  );
   const record: PrdHistoryRecord = {
     ...meta,
     prdMarkdown: input.prdMarkdown,
-    markers: sanitizeMarkers(input.markers),
+    markers: mergedMarkers,
     ...(mergedSnapshot ? { snapshot: mergedSnapshot } : {}),
     ...(unlockedSteps ? { unlockedSteps } : {}),
   };
