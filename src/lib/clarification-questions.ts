@@ -5,8 +5,8 @@ interface ClarifyQuestionItem {
   options: string[];
 }
 
-const MAX_QUESTIONS_PER_ROUND = 5;
-const MAX_OPTIONS_PER_QUESTION = 4;
+const MAX_QUESTIONS_PER_ROUND = 3;
+const MAX_OPTIONS_PER_QUESTION = 3;
 
 function normalizeQuestions(raw: unknown): ClarifyQuestionItem[] | null {
   if (!Array.isArray(raw)) return null;

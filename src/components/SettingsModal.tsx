@@ -37,6 +37,7 @@ import { AppUpdatePanel, useAppUpdateBadge } from "@/components/AppUpdatePanel";
 import { DingtalkMcpPanel } from "@/components/DingtalkMcpPanel";
 import { FolderPickerModal } from "@/components/FolderPickerModal";
 import { InboundMcpCard } from "@/components/InboundMcpCard";
+import { SHOW_INTAKE_DESK } from "@/lib/feature-flags";
 import type {
   AgentCliId,
   AgentCliStatus,
@@ -275,6 +276,13 @@ function HelpdeskForm({ config, onSaveConfig }: Pick<SettingsModalProps, "config
   );
 }
 
+function resolveSettingsTab(tab: SettingsTab): SettingsTab {
+  if (!SHOW_INTAKE_DESK && (tab === "helpdesk" || tab === "inbound-mcp")) {
+    return "agents";
+  }
+  return tab;
+}
+
 export function SettingsModal({
   open,
   initialTab = "agents",
@@ -291,7 +299,7 @@ export function SettingsModal({
   onSaveConfig,
 }: SettingsModalProps) {
   const { mcpServers, knowledgeBases = [], localKnowledgeDir, prdArchiveDir, requirementStorageDir } = config;
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => resolveSettingsTab(initialTab));
   const [agents, setAgents] = useState<AgentCliStatus[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<AgentCliId | "">("");
   const [agentReady, setAgentReady] = useState(false);
@@ -376,7 +384,7 @@ export function SettingsModal({
       setLocalKbSuccess("");
       return;
     }
-    setActiveTab(initialTab);
+    setActiveTab(resolveSettingsTab(initialTab));
     void fetchAgents(false);
   }, [open, initialTab, fetchAgents]);
 
@@ -872,52 +880,60 @@ export function SettingsModal({
             </button>
           </nav>
 
-          <div className="mt-4 px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
-            接单台
-          </div>
-          <nav className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab("helpdesk")}
-              className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
-                activeTab === "helpdesk"
-                  ? "bg-black/[0.07] font-semibold text-[#18181b]"
-                  : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
-              }`}
-            >
-              <Headset className="h-4 w-4 shrink-0" />
-              <span className="flex-1">Helpdesk</span>
-              {!config.intakeEnabled ? (
-                <Lock className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
-              ) : config.helpdeskConfigured ? (
-                <span aria-label="已配置" className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              ) : null}
-            </button>
+          {SHOW_INTAKE_DESK && (
+            <>
+              <div className="mt-4 px-2.5 pb-1.5 text-[11px] font-medium text-[#a1a1aa]">
+                接单台
+              </div>
+              <nav className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("helpdesk")}
+                  className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
+                    activeTab === "helpdesk"
+                      ? "bg-black/[0.07] font-semibold text-[#18181b]"
+                      : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
+                  }`}
+                >
+                  <Headset className="h-4 w-4 shrink-0" />
+                  <span className="flex-1">Helpdesk</span>
+                  {!config.intakeEnabled ? (
+                    <Lock className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
+                  ) : config.helpdeskConfigured ? (
+                    <span aria-label="已配置" className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  ) : null}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab("inbound-mcp")}
-              className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
-                activeTab === "inbound-mcp"
-                  ? "bg-black/[0.07] font-semibold text-[#18181b]"
-                  : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
-              }`}
-            >
-              <Webhook className="h-4 w-4 shrink-0" />
-              <span className="flex-1">对外 MCP</span>
-            </button>
-          </nav>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("inbound-mcp")}
+                  className={`flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs transition ${
+                    activeTab === "inbound-mcp"
+                      ? "bg-black/[0.07] font-semibold text-[#18181b]"
+                      : "font-medium text-[#52525b] hover:bg-black/[0.04] hover:text-[#18181b]"
+                  }`}
+                >
+                  <Webhook className="h-4 w-4 shrink-0" />
+                  <span className="flex-1">对外 MCP</span>
+                </button>
+              </nav>
+            </>
+          )}
 
           <div className="mt-auto rounded-[12px] border border-black/[0.06] bg-white/80 p-3 text-[11px] leading-relaxed text-[#71717a]">
             {activeTab === "agents" ? (
               <>
                 同一时间只需绑定{" "}
                 <strong className="font-semibold text-[#18181b]">1 个</strong>{" "}
-                本地代理 CLI，工作台与接单台的 AI 步骤均自动调用它。
+                {SHOW_INTAKE_DESK
+                  ? "本地代理 CLI，工作台与接单台的 AI 步骤均自动调用它。"
+                  : "本地代理 CLI，工作台的 AI 步骤均自动调用它。"}
               </>
             ) : activeTab === "mcp" ? (
               <>
-                支持添加多个外部 MCP（如代码助手、文档库等），配置校验通过后可用于工作台第一步及接单台代码现状匹配。
+                {SHOW_INTAKE_DESK
+                  ? "支持添加多个外部 MCP（如代码助手、文档库等），配置校验通过后可用于工作台第一步及接单台代码现状匹配。"
+                  : "支持添加多个外部 MCP（如代码助手、文档库等），配置校验通过后可用于工作台第一步需求澄清。"}
               </>
             ) : activeTab === "local-kb" ? (
               <>
@@ -1028,26 +1044,30 @@ export function SettingsModal({
                 >
                   钉钉文档
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("helpdesk")}
-                  className={`rounded-md px-2 py-1 text-xs font-medium ${
-                    activeTab === "helpdesk" ? "bg-white text-[#18181b] shadow-xs" : "text-[#71717a]"
-                  }`}
-                >
-                  Helpdesk
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("inbound-mcp")}
-                  className={`rounded-md px-2 py-1 text-xs font-medium ${
-                    activeTab === "inbound-mcp"
-                      ? "bg-white text-[#18181b] shadow-xs"
-                      : "text-[#71717a]"
-                  }`}
-                >
-                  对外 MCP
-                </button>
+                {SHOW_INTAKE_DESK && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("helpdesk")}
+                      className={`rounded-md px-2 py-1 text-xs font-medium ${
+                        activeTab === "helpdesk" ? "bg-white text-[#18181b] shadow-xs" : "text-[#71717a]"
+                      }`}
+                    >
+                      Helpdesk
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("inbound-mcp")}
+                      className={`rounded-md px-2 py-1 text-xs font-medium ${
+                        activeTab === "inbound-mcp"
+                          ? "bg-white text-[#18181b] shadow-xs"
+                          : "text-[#71717a]"
+                      }`}
+                    >
+                      对外 MCP
+                    </button>
+                  </>
+                )}
               </div>
               <button
                 type="button"
@@ -2243,7 +2263,7 @@ export function SettingsModal({
                 dingtalkMcp={config.dingtalkMcp}
                 onConfigUpdated={(next) => onConfigUpdated?.(next)}
               />
-            ) : activeTab === "helpdesk" ? (
+            ) : SHOW_INTAKE_DESK && activeTab === "helpdesk" ? (
               !config.intakeEnabled ? (
                 <div className="rounded-2xl border border-black/[0.08] bg-[#fafafa] p-7 text-center">
                   <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-black/[0.08] bg-white text-[#52525b] shadow-xs">
@@ -2267,11 +2287,13 @@ export function SettingsModal({
               ) : (
                 <HelpdeskForm config={config} onSaveConfig={onSaveConfig} />
               )
-            ) : activeTab === "inbound-mcp" ? (
+            ) : SHOW_INTAKE_DESK && activeTab === "inbound-mcp" ? (
               <InboundMcpCard />
             ) : (
               <div className="space-y-4">
-                <IntakeToggleCard enabled={config.intakeEnabled} onSaveConfig={onSaveConfig} />
+                {SHOW_INTAKE_DESK && (
+                  <IntakeToggleCard enabled={config.intakeEnabled} onSaveConfig={onSaveConfig} />
+                )}
                 <AppUpdatePanel />
               </div>
             )}

@@ -131,11 +131,12 @@ export function Step1Requirement({
   busy,
   listening,
 }: Step1RequirementProps) {
-  const roundTrack = useRef<HTMLDivElement | null>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [prevRoundsExpanded, setPrevRoundsExpanded] = useState(false);
+  const [customOpenKeys, setCustomOpenKeys] = useState<Record<string, boolean>>({});
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [localFiles, setLocalFiles] = useState<RequirementAttachment[]>([]);
@@ -173,9 +174,9 @@ export function Step1Requirement({
   );
 
   useEffect(() => {
-    const track = roundTrack.current;
-    if (track) track.scrollLeft = track.scrollWidth;
-  }, [roundCount, historyExpanded]);
+    setPrevRoundsExpanded(false);
+    setCustomOpenKeys({});
+  }, [roundCount]);
 
   useEffect(() => {
     if (clarificationReady) {
@@ -813,139 +814,301 @@ export function Step1Requirement({
           </div>
         )}
 
-        {roundCount > 0 && (!clarificationReady || historyExpanded) && (
-          <div
-            ref={roundTrack}
-            role="region"
-            aria-label="澄清轮次"
-            tabIndex={0}
-            className="mt-4 flex max-w-full snap-x snap-proximity items-start gap-3.5 overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-black/30"
-          >
-            {rounds.map((round, roundIndex) => {
-              const editable = !clarification?.complete && roundIndex === roundCount - 1;
-              return (
+        {roundCount > 0 && (!clarificationReady || historyExpanded) && (() => {
+          const activeRoundIndex = clarification?.complete ? -1 : roundCount - 1;
+          const previousRounds =
+            activeRoundIndex > 0 ? rounds.slice(0, activeRoundIndex) : [];
+          const activeRound =
+            activeRoundIndex >= 0 ? rounds[activeRoundIndex] : null;
+          const activeHasPendingRecommended = Boolean(
+            activeRound?.some(
+              (item) =>
+                !item.skipped &&
+                !item.answer.trim() &&
+                (item.options?.length ?? 0) > 0
+            )
+          );
+
+          function handleAdoptRecommended() {
+            if (!activeRound || activeRoundIndex < 0) return;
+            activeRound.forEach((item, qIdx) => {
+              const firstOption = item.options?.[0]?.trim();
+              if (!firstOption) return;
+              if (!item.skipped && !item.answer.trim()) {
+                onUpdateAnswer(activeRoundIndex, qIdx, {
+                  answer: firstOption,
+                  skipped: false,
+                });
+              }
+            });
+          }
+
+          function renderCompletedRound(
+            round: ClarificationAnswer[],
+            rIdx: number
+          ) {
+            return (
+              <div
+                key={rIdx}
+                className="space-y-3 rounded-2xl border border-black/[0.08] bg-white/55 p-4 sm:p-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#52525b]">
+                    第 {rIdx + 1} 轮
+                  </span>
+                  <span className="rounded-full bg-[#18181b] px-2.5 py-0.5 text-[11px] font-medium text-white">
+                    已完成
+                  </span>
+                </div>
+                <div className="space-y-2.5">
+                  {round.map((item, qIdx) => {
+                    const isSkipped = Boolean(item.skipped);
+                    return (
+                      <div
+                        key={qIdx}
+                        className="rounded-xl border border-black/[0.06] bg-white/75 px-3.5 py-2.5"
+                      >
+                        <div className="text-sm font-medium leading-relaxed text-[#18181b]">
+                          {qIdx + 1}. {item.question}
+                        </div>
+                        <div className="mt-1 text-sm leading-relaxed text-[#52525b]">
+                          {isSkipped || !item.answer.trim()
+                            ? "已跳过（按常规默认规则处理）"
+                            : item.answer}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="mt-4 space-y-3.5">
+              {/* Previous completed rounds while still clarifying */}
+              {previousRounds.length > 0 && (
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPrevRoundsExpanded((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white/65 px-3 py-1.5 text-xs font-medium text-[#52525b] transition hover:bg-white hover:text-[#18181b]"
+                  >
+                    {prevRoundsExpanded ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                    {prevRoundsExpanded
+                      ? "收起前几轮问答"
+                      : `查看前 ${previousRounds.length} 轮已答记录`}
+                  </button>
+                  {prevRoundsExpanded && (
+                    <div className="space-y-3">
+                      {previousRounds.map((round, rIdx) =>
+                        renderCompletedRound(round, rIdx)
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* All completed rounds when clarification is finished and expanded */}
+              {clarificationReady &&
+                historyExpanded &&
+                rounds.map((round, rIdx) => renderCompletedRound(round, rIdx))}
+
+              {/* Active editable round — full-width, large readable font & option cards */}
+              {activeRound && (
                 <section
-                  key={roundIndex}
-                  aria-labelledby={`round-${roundIndex}`}
-                  className={`w-[min(24rem,76vw)] shrink-0 snap-start space-y-3 rounded-2xl border p-4 transition ${
-                    editable
-                      ? "border-black/[0.16] bg-white/75 shadow-[0_8px_24px_rgba(15,23,42,0.06)]"
-                      : "border-white/75 bg-white/45"
-                  }`}
+                  aria-labelledby={`round-${activeRoundIndex}`}
+                  className="space-y-5 rounded-2xl border border-black/[0.12] bg-white/85 p-5 shadow-[0_8px_24px_rgba(15,23,42,0.05)] sm:p-6"
                 >
-                  <div className="flex items-center justify-between">
-                    <h3 id={`round-${roundIndex}`} className="text-xs font-semibold text-[#18181b]">
-                      第 {roundIndex + 1} 轮
-                    </h3>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                        editable
-                          ? "bg-black/[0.07] text-[#18181b]"
-                          : "bg-[#18181b] text-white"
-                      }`}
-                    >
-                      {editable ? "待填写" : "已完成"}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <h3
+                        id={`round-${activeRoundIndex}`}
+                        className="text-sm font-semibold text-[#18181b]"
+                      >
+                        第 {activeRoundIndex + 1} 轮待拍板（共 {activeRound.length} 题）
+                      </h3>
+                      <span className="rounded-full bg-black/[0.06] px-2.5 py-0.5 text-xs font-medium text-[#52525b]">
+                        仅阻断决策项
+                      </span>
+                    </div>
+                    {activeHasPendingRecommended && (
+                      <button
+                        type="button"
+                        disabled={busy === "clarify"}
+                        onClick={handleAdoptRecommended}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.12] bg-white px-3 py-1.5 text-xs font-medium text-[#18181b] shadow-xs transition hover:border-black/[0.24] hover:bg-[#fafafa] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#18181b]" />
+                        全部按推荐选择
+                      </button>
+                    )}
                   </div>
 
-                  {round.map((item, questionIndex) => {
-                    const isSkipped = Boolean(item.skipped);
-                    const quickOptions = item.options?.slice(0, 4) ?? [];
-                    const inputId = `clarify-q-${roundIndex}-${questionIndex}`;
+                  <div className="space-y-6">
+                    {activeRound.map((item, questionIndex) => {
+                      const isSkipped = Boolean(item.skipped);
+                      const quickOptions = item.options?.slice(0, 3) ?? [];
+                      const inputId = `clarify-q-${activeRoundIndex}-${questionIndex}`;
+                      const key = `${activeRoundIndex}-${questionIndex}`;
+                      const matchedPreset =
+                        !isSkipped &&
+                        quickOptions.some(
+                          (opt) => opt.trim() === item.answer.trim()
+                        );
+                      const hasCustomAnswer =
+                        !isSkipped && Boolean(item.answer.trim()) && !matchedPreset;
+                      const showCustomInput =
+                        !isSkipped &&
+                        (quickOptions.length === 0 ||
+                          Boolean(customOpenKeys[key]) ||
+                          hasCustomAnswer);
 
-                    return (
-                      <div key={questionIndex} className="space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <label
-                            htmlFor={inputId}
-                            className="text-xs font-medium leading-snug text-[#18181b]"
-                          >
-                            {questionIndex + 1}. {item.question}
-                          </label>
-                          {editable ? (
+                      return (
+                        <div key={questionIndex} className="space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <label
+                              htmlFor={inputId}
+                              className="text-[15px] font-semibold leading-relaxed text-[#18181b]"
+                            >
+                              {questionIndex + 1}. {item.question}
+                            </label>
                             <button
                               type="button"
                               aria-pressed={isSkipped}
                               disabled={busy === "clarify"}
                               onClick={() =>
-                                onUpdateAnswer(roundIndex, questionIndex, {
+                                onUpdateAnswer(activeRoundIndex, questionIndex, {
                                   skipped: !isSkipped,
                                 })
                               }
-                              className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                              className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                 isSkipped
-                                  ? "border-[#18181b]/25 bg-[#18181b]/10 text-[#18181b]"
-                                  : "border-black/[0.08] bg-white/65 text-[#52525b] hover:border-black/[0.16] hover:bg-white hover:text-[#18181b]"
+                                  ? "border-[#18181b]/30 bg-[#18181b] text-white"
+                                  : "border-black/[0.1] bg-white text-[#52525b] hover:border-black/[0.2] hover:text-[#18181b]"
                               }`}
                             >
-                              {isSkipped ? "已跳过" : "跳过（按默认）"}
+                              {isSkipped ? "已跳过（按默认）" : "跳过"}
                             </button>
-                          ) : (
-                            isSkipped && (
-                              <span className="shrink-0 rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#52525b]">
-                                已跳过
-                              </span>
-                            )
+                          </div>
+
+                          {!isSkipped && quickOptions.length > 0 && (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {quickOptions.map((option, optIdx) => {
+                                const selected =
+                                  item.answer.trim() === option.trim();
+                                return (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    disabled={busy === "clarify"}
+                                    onClick={() => {
+                                      setCustomOpenKeys((prev) => ({
+                                        ...prev,
+                                        [key]: false,
+                                      }));
+                                      onUpdateAnswer(activeRoundIndex, questionIndex, {
+                                        answer: option,
+                                        skipped: false,
+                                      });
+                                    }}
+                                    className={`flex items-center justify-between gap-2.5 rounded-xl border px-4 py-3 text-left text-sm font-medium leading-snug transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                      selected
+                                        ? "border-[#18181b] bg-[#18181b] text-white shadow-sm"
+                                        : "border-black/[0.1] bg-white text-[#18181b] hover:border-black/[0.26] hover:bg-[#fafafa]"
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2.5">
+                                      <span
+                                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                          selected
+                                            ? "bg-white/20 text-white"
+                                            : "bg-black/[0.06] text-[#52525b]"
+                                        }`}
+                                      >
+                                        {optIdx + 1}
+                                      </span>
+                                      <span className="break-words">{option}</span>
+                                    </span>
+                                    {optIdx === 0 && (
+                                      <span
+                                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                          selected
+                                            ? "bg-white/20 text-white"
+                                            : "bg-emerald-50 text-emerald-700"
+                                        }`}
+                                      >
+                                        推荐
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+
+                              <button
+                                type="button"
+                                disabled={busy === "clarify"}
+                                onClick={() => {
+                                  setCustomOpenKeys((prev) => ({
+                                    ...prev,
+                                    [key]: !showCustomInput,
+                                  }));
+                                  if (matchedPreset) {
+                                    onUpdateAnswer(activeRoundIndex, questionIndex, {
+                                      answer: "",
+                                      skipped: false,
+                                    });
+                                  }
+                                }}
+                                className={`flex items-center gap-2.5 rounded-xl border border-dashed px-4 py-3 text-left text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                  showCustomInput
+                                    ? "border-[#18181b]/40 bg-[#f4f4f5] text-[#18181b]"
+                                    : "border-black/[0.16] bg-white/60 text-[#52525b] hover:border-black/[0.3] hover:bg-white hover:text-[#18181b]"
+                                }`}
+                              >
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-[11px] font-semibold text-[#52525b]">
+                                  +
+                                </span>
+                                <span>自定义补充…</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {showCustomInput && (
+                            <textarea
+                              id={inputId}
+                              rows={2}
+                              value={item.answer}
+                              readOnly={busy === "clarify"}
+                              onChange={(event) =>
+                                onUpdateAnswer(activeRoundIndex, questionIndex, {
+                                  answer: event.target.value,
+                                  skipped: false,
+                                })
+                              }
+                              placeholder="直接输入你的决定或补充规则（留空则按默认规则处理）"
+                              className="mac-input block w-full p-3 text-sm font-normal leading-relaxed text-[#18181b]"
+                            />
+                          )}
+
+                          {isSkipped && (
+                            <p className="text-xs text-[#71717a]">
+                              已跳过本题，后续将按常规默认规则处理。
+                            </p>
                           )}
                         </div>
-
-                        {quickOptions.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {quickOptions.map((option) => {
-                              const selected =
-                                !isSkipped && item.answer.trim() === option.trim();
-                              return (
-                                <button
-                                  key={option}
-                                  type="button"
-                                  disabled={!editable || busy === "clarify"}
-                                  onClick={() =>
-                                    onUpdateAnswer(roundIndex, questionIndex, {
-                                      answer: option,
-                                      skipped: false,
-                                    })
-                                  }
-                                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-default ${
-                                    selected
-                                      ? "border-[#18181b] bg-[#18181b] text-white"
-                                      : "border-black/[0.10] bg-white/75 text-[#3f3f46] hover:border-black/[0.22] hover:bg-white disabled:opacity-65"
-                                  }`}
-                                >
-                                  {option}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <textarea
-                          id={inputId}
-                          rows={2}
-                          value={isSkipped ? "" : item.answer}
-                          readOnly={!editable || busy === "clarify" || isSkipped}
-                          onChange={(event) =>
-                            onUpdateAnswer(roundIndex, questionIndex, {
-                              answer: event.target.value,
-                              skipped: false,
-                            })
-                          }
-                          placeholder={
-                            isSkipped
-                              ? "已跳过，按默认规则处理"
-                              : "填写你的答案（留空将自动按默认处理）"
-                          }
-                          className={`mac-input block w-full p-2.5 text-xs font-normal leading-relaxed ${
-                            isSkipped ? "opacity-55" : ""
-                          }`}
-                        />
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </section>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
 
         {!clarificationReady && roundCount > 0 && (
           <div className="mt-4 flex justify-end border-t border-black/[0.08] pt-4">

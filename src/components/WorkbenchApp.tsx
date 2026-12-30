@@ -37,6 +37,7 @@ import { Step1Requirement } from "@/components/steps/Step1Requirement";
 import { Step3Prototype } from "@/components/steps/Step3Prototype";
 import { Step4Prd } from "@/components/steps/Step4Prd";
 import { renderMermaidToPngDataUrl } from "@/lib/mermaid-export";
+import { SHOW_INTAKE_DESK } from "@/lib/feature-flags";
 import {
   exportPrdMarkdownWithInlineImages,
   preparePrdForDingtalkImport,
@@ -130,9 +131,10 @@ export function WorkbenchApp() {
   const [intakeCount, setIntakeCount] = useState<number | null>(null);
   const [loadConflict, setLoadConflict] = useState<RequirementPoolMeta | null>(null);
   const [pendingHistoryLoad, setPendingHistoryLoad] = useState<PrdHistoryRecord | null>(null);
-  const inIntake = workspaceMode === "intake";
+  const inIntake = SHOW_INTAKE_DESK && workspaceMode === "intake";
 
   async function refreshIntakeActiveCount() {
+    if (!SHOW_INTAKE_DESK) return;
     try {
       const res = await fetch("/api/intake/pool", { cache: "no-store" });
       if (!res.ok) return;
@@ -159,16 +161,27 @@ export function WorkbenchApp() {
   }, []);
 
   useEffect(() => {
-    const readMode = () => setWorkspaceMode(
-      new URLSearchParams(window.location.search).get("mode") === "intake" ? "intake" : "workbench"
-    );
+    const readMode = () => {
+      if (!SHOW_INTAKE_DESK) {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("mode") === "intake") {
+          url.searchParams.delete("mode");
+          window.history.replaceState(window.history.state, "", url);
+        }
+        setWorkspaceMode("workbench");
+        return;
+      }
+      setWorkspaceMode(
+        new URLSearchParams(window.location.search).get("mode") === "intake" ? "intake" : "workbench"
+      );
+    };
     readMode();
     window.addEventListener("popstate", readMode);
     return () => window.removeEventListener("popstate", readMode);
   }, []);
 
   function switchWorkspace(next: WorkspaceMode) {
-    if (next === "intake" && !config.intakeEnabled) return;
+    if (next === "intake" && (!SHOW_INTAKE_DESK || !config.intakeEnabled)) return;
     const url = new URL(window.location.href);
     if (next === "intake") url.searchParams.set("mode", "intake");
     else url.searchParams.delete("mode");
@@ -243,6 +256,7 @@ export function WorkbenchApp() {
 
   const readingScreenshots = useRef(false);
   const screenshotUploadVersion = useRef(0);
+  const dingtalkImportVersion = useRef(0);
   const nextScreenshotNumber = useRef(1);
   const draftHydrated = useRef(false);
 
@@ -1706,6 +1720,7 @@ export function WorkbenchApp() {
         "正在生成 PRD 文档"
       );
       if (version === screenshotUploadVersion.current) {
+        resetDingtalkImportState();
         setState((prev) => ({
           ...prev,
           prdMarkdown: json.prdMarkdown,
@@ -2286,12 +2301,19 @@ export function WorkbenchApp() {
     downloadFile(file, `${exportTitle}.md`);
   }
 
+  function resetDingtalkImportState() {
+    dingtalkImportVersion.current += 1;
+    setImportingDingtalk(false);
+    setDingtalkImportResult(null);
+  }
+
   async function handleImportDingtalk() {
     if (!config.dingtalkMcp?.configured) {
       setSettingsTab("dingtalk-mcp");
       setSettingsOpen(true);
       return;
     }
+    const importVersion = ++dingtalkImportVersion.current;
     const exportTitle = resolveRequirementTitle(
       state.title,
       state.requirement,
@@ -2301,6 +2323,7 @@ export function WorkbenchApp() {
     setDingtalkImportResult(null);
     try {
       const prepared = await preparePrdForDingtalkImport(state.prdMarkdown, availableMarkers);
+      if (importVersion !== dingtalkImportVersion.current) return;
       if (!prepared.markdown) {
         setDingtalkImportResult({ ok: false, message: "当前没有可导入的 PRD 内容" });
         return;
@@ -2322,6 +2345,7 @@ export function WorkbenchApp() {
         warnings?: string[];
         error?: string;
       };
+      if (importVersion !== dingtalkImportVersion.current) return;
       if (!res.ok) {
         throw new Error(json.error || "导入钉钉文档失败");
       }
@@ -2333,12 +2357,16 @@ export function WorkbenchApp() {
         warnings: json.warnings,
       });
     } catch (err) {
-      setDingtalkImportResult({
-        ok: false,
-        message: err instanceof Error ? err.message : "导入钉钉文档失败",
-      });
+      if (importVersion === dingtalkImportVersion.current) {
+        setDingtalkImportResult({
+          ok: false,
+          message: err instanceof Error ? err.message : "导入钉钉文档失败",
+        });
+      }
     } finally {
-      setImportingDingtalk(false);
+      if (importVersion === dingtalkImportVersion.current) {
+        setImportingDingtalk(false);
+      }
     }
   }
 
@@ -2561,6 +2589,7 @@ export function WorkbenchApp() {
       recognitionRef.current?.stop();
       setExpandedModule(null);
       screenshotUploadVersion.current += 1;
+      resetDingtalkImportState();
 
       if (record.snapshot) {
         const restored = hydrateWorkflowState(record.snapshot, {
@@ -2663,6 +2692,7 @@ export function WorkbenchApp() {
     recognitionRef.current?.stop();
     setExpandedModule(null);
     screenshotUploadVersion.current += 1;
+    resetDingtalkImportState();
     lastPoolSnapshotRef.current = "";
     lastArchivedPrdRef.current = "";
 
@@ -2785,6 +2815,7 @@ export function WorkbenchApp() {
     setState(createInitialState());
     setUnlockedSteps([1]);
     screenshotUploadVersion.current += 1;
+    resetDingtalkImportState();
     nextScreenshotNumber.current = 1;
     setExpandedModule(null);
     setConfirmResetOpen(false);
@@ -2860,8 +2891,8 @@ export function WorkbenchApp() {
 
       {/* Main Content with unified width and stable top navigation across modes */}
       <main className={`relative z-10 mx-auto flex w-full min-w-0 max-w-[1680px] flex-1 flex-col px-4 pt-6 sm:px-6 ${inIntake ? "pb-4" : "pb-20"}`}>
-        <div className="mb-5 grid grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <nav aria-label="工作模式" className="order-1 inline-flex w-fit items-center gap-1 rounded-full border border-white/80 bg-white/45 p-1 shadow-sm backdrop-blur-xl">
+        <div className={SHOW_INTAKE_DESK ? "mb-5 grid grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]" : "mb-5 flex flex-wrap items-center justify-between gap-3"}>
+          {SHOW_INTAKE_DESK && <nav aria-label="工作模式" className="order-1 inline-flex w-fit items-center gap-1 rounded-full border border-white/80 bg-white/45 p-1 shadow-sm backdrop-blur-xl">
             {(["intake", "workbench"] as const).map(mode => {
               const intakeDisabled = mode === "intake" && !config.intakeEnabled;
               return (
@@ -2876,8 +2907,8 @@ export function WorkbenchApp() {
               </button>
               );
             })}
-          </nav>
-          {!inIntake && <div className="order-3 min-w-0">
+          </nav>}
+          {!inIntake && <div className={SHOW_INTAKE_DESK ? "order-3 min-w-0" : "min-w-0 flex-1"}>
             <LiquidStepper
               steps={STEPS.map((s) => ({
                 ...s,
@@ -2896,7 +2927,7 @@ export function WorkbenchApp() {
             {/* Card 1: New, Suspend & Complete */}
             {!inIntake && <div
               aria-label="当前需求操作"
-              className="order-4 flex items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl lg:flex-none"
+              className={`${SHOW_INTAKE_DESK ? "order-4 " : ""}flex items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl lg:flex-none`}
               style={{
                 boxShadow:
                   "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
@@ -2960,7 +2991,7 @@ export function WorkbenchApp() {
             {/* Card 2: History & Requirement Pool (Workbench shows all 4; Intake shows Home only) */}
             <div
               aria-label={inIntake ? "返回主页" : "记录与需求池"}
-              className="order-2 flex w-fit items-center gap-1.5 rounded-[14px] sm:justify-self-end border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl"
+              className={`${SHOW_INTAKE_DESK ? "order-2 sm:justify-self-end " : ""}flex w-fit items-center gap-1.5 rounded-[14px] border border-white/80 bg-white/30 p-1.5 backdrop-blur-xl`}
               style={{
                 boxShadow:
                   "inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgba(15, 23, 42, 0.05)",
@@ -3109,7 +3140,7 @@ export function WorkbenchApp() {
           </div>
         )}
 
-        {workspaceMode !== null && config.intakeEnabled && <div hidden={!inIntake}>
+        {SHOW_INTAKE_DESK && workspaceMode !== null && config.intakeEnabled && <div hidden={!inIntake}>
           <IntakeDesk active={inIntake} helpdeskConfigured={config.helpdeskConfigured}
             onActiveCountChange={setIntakeCount} onOpenSettings={openSettings}
             onOpenInWorkbench={openIntakeRecord} onPoolMutated={async () => { await refreshPoolList(); }} />
