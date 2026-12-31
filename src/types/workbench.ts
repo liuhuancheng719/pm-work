@@ -418,6 +418,7 @@ export interface WorkflowState {
   prototypeCaptures: PrototypeCaptureItem[];
   prototypeDescription: string;
   prototypeEditPrompt: string;
+  prototypeHistory?: { round: number; note: string; time: string }[];
   prototypeConfirmed: boolean;
 
   // Step 4: PRD Generation

@@ -10,6 +10,7 @@ import {
   FileText,
   Layout,
   Loader2,
+  Maximize2,
   Plus,
   Sparkles,
   Trash2,
@@ -31,7 +32,9 @@ export interface Step3PrototypeProps {
   prototypeCaptures: PrototypeCaptureItem[];
   prototypeDescription: string;
   prototypeEditPrompt: string;
+  prototypeHistory?: { round: number; note: string; time: string }[];
   busy: string;
+  readOnly?: boolean;
   expandedModule: string | null;
   onToggleExpand: (moduleId: string) => void;
   onAddScreenshots: (files: File[], pasted?: boolean) => void;
@@ -49,6 +52,9 @@ export interface Step3PrototypeProps {
   onNextToPrd: () => void;
 }
 
+const PROTOTYPE_STAGE_WIDTH = 1440;
+const PROTOTYPE_STAGE_HEIGHT = 900;
+
 export function Step3Prototype({
   requirement,
   flowchartMermaid,
@@ -58,7 +64,9 @@ export function Step3Prototype({
   prototypeCaptures,
   prototypeDescription,
   prototypeEditPrompt,
+  prototypeHistory = [],
   busy,
+  readOnly = false,
   expandedModule,
   onToggleExpand,
   onAddScreenshots,
@@ -74,20 +82,48 @@ export function Step3Prototype({
 }: Step3PrototypeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewContainerRef = useRef<HTMLDivElement>(null);
   const [capturesOpen, setCapturesOpen] = useState(false);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ src: string; title: string } | null>(null);
+  const [previewWidth, setPreviewWidth] = useState(0);
 
   const hasPrototype = Boolean(prototypeHtml);
   const isPreviewExpanded = expandedModule === "step3-preview";
+  const actionLocked = Boolean(busy || readOnly);
+  const showLeftPanel =
+    !isPreviewExpanded &&
+    (!readOnly ||
+      selectedScreenshots.length > 0 ||
+      (hasPrototype && prototypeHistory.length > 0));
 
-  const canGenerate = hasPrototype
-    ? !busy && Boolean(prototypeEditPrompt.trim())
-    : !busy &&
-      Boolean(
-        requirement.trim() ||
-          flowchartMermaid.trim() ||
-          prototypeDescription.trim() ||
-          selectedScreenshots.length > 0
-      );
+  useEffect(() => {
+    if (!hasPrototype || isPreviewExpanded) return;
+    const el = previewContainerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      setPreviewWidth(el.clientWidth);
+    };
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasPrototype, isPreviewExpanded]);
+
+  const thumbScale =
+    previewWidth > 0 ? Math.min(1, previewWidth / PROTOTYPE_STAGE_WIDTH) : 0.48;
+  const thumbHeight = Math.round(PROTOTYPE_STAGE_HEIGHT * thumbScale);
+
+  const canGenerate = actionLocked
+    ? false
+    : hasPrototype
+      ? Boolean(prototypeEditPrompt.trim())
+      : Boolean(
+          requirement.trim() ||
+            flowchartMermaid.trim() ||
+            prototypeDescription.trim() ||
+            selectedScreenshots.length > 0
+        );
 
   const carryOverHint = hasPrototype
     ? prototypeCaptures.length > 0
@@ -151,6 +187,7 @@ export function Step3Prototype({
   }
 
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    if (actionLocked) return;
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (files.length > 0) {
@@ -159,6 +196,7 @@ export function Step3Prototype({
   }
 
   function handlePaste(event: React.ClipboardEvent<HTMLDivElement>) {
+    if (actionLocked) return;
     const fromFiles = Array.from(event.clipboardData.files).filter((file) =>
       file.type.startsWith("image/")
     );
@@ -184,11 +222,21 @@ export function Step3Prototype({
       onPaste={handlePaste}
       className="space-y-6 focus:outline-none"
     >
+      {readOnly && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-white/80 px-4 py-2.5 text-xs text-[#52525b] shadow-2xs"
+        >
+          <span className="font-medium text-[#18181b]">
+            当前步骤已完成，处于只读回顾模式（可放大体验原型、查阅截屏与迭代记录，功能按钮已锁定）
+          </span>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"
         accept={Object.keys(PROTOTYPE_IMAGE_TYPES).join(",")}
-        disabled={Boolean(busy)}
+        disabled={actionLocked}
         multiple
         onChange={handleFileChange}
         className="hidden"
@@ -196,14 +244,15 @@ export function Step3Prototype({
       />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Reference screenshots + optional instructions + actions */}
-        {!isPreviewExpanded && (
-          <section
-            onPointerMove={handleCardLightMove}
-            className="mac-card ambra-light-card flex flex-col justify-between p-5 sm:p-6 lg:col-span-5"
-          >
-            <div className="space-y-5">
+        {/* Left: Reference screenshots + optional instructions (Card 1) & Next Step (Card 2) */}
+        {showLeftPanel && (
+          <div className="space-y-5 lg:col-span-5">
+            <section
+              onPointerMove={handleCardLightMove}
+              className="mac-card ambra-light-card space-y-5 p-5 sm:p-6"
+            >
               {/* Compact reference screenshots */}
+              {(!readOnly || selectedScreenshots.length > 0) && (
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -225,14 +274,46 @@ export function Step3Prototype({
                   {selectedScreenshots.map((item) => (
                     <div
                       key={item.id}
-                      className="mac-subcard relative overflow-hidden"
+                      className="mac-subcard group relative overflow-hidden"
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={item.previewUrl}
-                        alt={`图 ${item.figure}：${item.name}`}
-                        className="h-20 w-full bg-white/85 object-contain"
-                      />
+                      <div className="relative h-20 w-full overflow-hidden bg-white/85">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={item.previewUrl}
+                          alt={`图 ${item.figure}：${item.name}`}
+                          className="h-full w-full object-contain transition duration-300 ease-out group-hover:scale-[1.04]"
+                        />
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-black/0 backdrop-blur-0 transition-[background-color,backdrop-filter] duration-200 ease-out group-hover:pointer-events-auto group-hover:bg-black/45 group-hover:backdrop-blur-[2px] group-focus-within:pointer-events-auto group-focus-within:bg-black/45 group-focus-within:backdrop-blur-[2px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewImage({
+                                src: item.previewUrl,
+                                title: `图 ${item.figure} · ${item.name}`,
+                              })
+                            }
+                            aria-label={`放大查看图 ${item.figure}`}
+                            title="放大查看"
+                            className="inline-flex h-7 items-center gap-1 rounded-full bg-white/95 px-2.5 text-[11px] font-medium text-[#18181b] opacity-0 shadow-md translate-y-1.5 scale-95 transition-all duration-200 ease-out delay-0 hover:bg-white group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-hover:delay-75 group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100"
+                          >
+                            <Maximize2 className="h-3 w-3" />
+                            <span>放大</span>
+                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveScreenshot(item.id)}
+                              aria-label={`删除图 ${item.figure}`}
+                              title="删除此图"
+                              disabled={actionLocked}
+                              className="inline-flex h-7 items-center gap-1 rounded-full bg-red-600/95 px-2.5 text-[11px] font-medium text-white opacity-0 shadow-md translate-y-1.5 scale-95 transition-all duration-200 ease-out delay-0 hover:bg-red-600 group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-hover:disabled:opacity-45 group-hover:delay-150 group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>删除</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
                       <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px]">
                         <span className="shrink-0 font-mono font-semibold text-[#18181b]">
                           图 {item.figure}
@@ -244,25 +325,17 @@ export function Step3Prototype({
                           {item.name}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveScreenshot(item.id)}
-                        aria-label={`移除图 ${item.figure}`}
-                        disabled={Boolean(busy)}
-                        className="absolute right-1.5 top-1.5 rounded-full bg-[#18181b]/80 p-1 text-white ring-1 ring-white/40 transition hover:bg-red-600/90 disabled:opacity-45"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
                     </div>
                   ))}
 
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={
-                      Boolean(busy) ||
-                      selectedScreenshots.length >= MAX_PROTOTYPE_IMAGES
-                    }
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={
+                        actionLocked ||
+                        selectedScreenshots.length >= MAX_PROTOTYPE_IMAGES
+                      }
                     className={`flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-black/20 bg-white/40 p-3 text-xs font-medium text-[#3f3f46] transition hover:border-black/40 hover:bg-white/75 disabled:opacity-45 ${
                       selectedScreenshots.length === 0
                         ? "col-span-2 sm:col-span-3"
@@ -274,52 +347,115 @@ export function Step3Prototype({
                     ) : (
                       <Plus className="h-4 w-4" />
                     )}
-                    <span>
-                      {busy === "screenshots"
-                        ? "正在读取截图..."
-                        : "添加或粘贴截图"}
-                    </span>
-                  </button>
+                      <span>
+                        {busy === "screenshots"
+                          ? "正在读取截图..."
+                          : "添加或粘贴截图"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
+              )}
 
               {/* Optional description / iteration prompt */}
               <div>
-                <label
-                  htmlFor="prototype-instructions"
-                  className="text-sm font-semibold text-[#18181b]"
-                >
-                  {hasPrototype ? "本轮修改意见" : "界面与交互说明（选填）"}
-                </label>
-                <textarea
-                  id="prototype-instructions"
-                  rows={5}
-                  value={hasPrototype ? prototypeEditPrompt : prototypeDescription}
-                  disabled={Boolean(busy)}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    if (hasPrototype) {
-                      onEditPromptChange(value);
-                    } else {
-                      onDescriptionChange(value);
-                    }
-                  }}
-                  placeholder={
-                    hasPrototype
-                      ? "例如：把右上角按钮改成「提交审核」，点击后弹出确认框"
-                      : "选填：补充界面布局或交互细节，例如“在图 1 列表右上角新增按钮”；留空将直接按需求和流程图生成"
-                  }
-                  className="mac-input mt-2.5 block w-full resize-y p-3.5 text-sm leading-relaxed"
-                />
-              </div>
-            </div>
+                {!readOnly && (
+                  <>
+                    <label
+                      htmlFor="prototype-instructions"
+                      className="text-sm font-semibold text-[#18181b]"
+                    >
+                      {hasPrototype ? "本轮修改意见" : "界面与交互说明（选填）"}
+                    </label>
+                    <textarea
+                      id="prototype-instructions"
+                      rows={5}
+                      value={hasPrototype ? prototypeEditPrompt : prototypeDescription}
+                      disabled={actionLocked}
+                      readOnly={readOnly}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        if (hasPrototype) {
+                          onEditPromptChange(value);
+                        } else {
+                          onDescriptionChange(value);
+                        }
+                      }}
+                      placeholder={
+                        hasPrototype
+                          ? "例如：把右上角按钮改成「提交审核」，点击后弹出确认框"
+                          : "选填：补充界面布局或交互细节，例如“在图 1 列表右上角新增按钮”；留空将直接按需求和流程图生成"
+                      }
+                      className="mac-input mt-2.5 block w-full resize-y p-3.5 text-sm leading-relaxed"
+                    />
+                  </>
+                )}
 
-            {/* Next step selection — unified card style with Step 1 & Step 2 */}
-            <div className="mt-5 border-t border-black/[0.08] pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#18181b]">选择下一步</h3>
-                <span className="text-xs text-[#52525b]">可先生成原型，或直接进入 PRD</span>
+                {hasPrototype && prototypeHistory.length > 0 && (() => {
+                  const recentHistory = [...prototypeHistory].reverse().slice(0, 3);
+                  return (
+                    <div className="mt-3 rounded-xl border border-black/[0.08] bg-white/65 px-3 py-2.5">
+                      <button
+                        type="button"
+                        aria-expanded={historyExpanded}
+                        onClick={() => setHistoryExpanded((prev) => !prev)}
+                        className="flex w-full items-center justify-between gap-2 text-left"
+                      >
+                        <span className="text-xs font-semibold text-[#18181b]">
+                          迭代沟通记录（共 {prototypeHistory.length} 轮）
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#52525b] transition hover:text-[#18181b]">
+                          <span>
+                            {historyExpanded
+                              ? "收起"
+                              : prototypeHistory.length > 3
+                                ? "展开近 3 轮"
+                                : "展开查看"}
+                          </span>
+                          {historyExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                      </button>
+                      {historyExpanded && (
+                        <div className="mt-2.5 max-h-56 space-y-2 overflow-y-auto border-t border-black/[0.06] pt-2.5 pr-0.5">
+                          {recentHistory.map((item) => (
+                            <div
+                              key={`${item.round}-${item.time}`}
+                              className="rounded-lg border border-black/[0.06] bg-white/85 px-3 py-2 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717a]">
+                                <span className="font-semibold text-[#52525b]">
+                                  第 {item.round} 轮
+                                </span>
+                                <span className="tabular-nums">{item.time}</span>
+                              </div>
+                              <p className="mt-1 whitespace-pre-wrap leading-relaxed text-[#18181b]">
+                                {item.note}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
+            </section>
+
+            {/* Standalone Next Step Selection Card — unified with Step 1 & Step 2 */}
+            {!readOnly && (
+              <section
+                onPointerMove={handleCardLightMove}
+                className="mac-card ambra-light-card p-5 sm:p-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#18181b]">选择下一步</h3>
+                  <span className="text-xs text-[#52525b]">可先生成原型，或直接进入 PRD</span>
+                </div>
 
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
@@ -359,7 +495,7 @@ export function Step3Prototype({
                 <button
                   type="button"
                   onClick={onNextToPrd}
-                  disabled={Boolean(busy)}
+                  disabled={actionLocked}
                   className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -378,8 +514,9 @@ export function Step3Prototype({
                   </div>
                 </button>
               </div>
-            </div>
-          </section>
+              </section>
+            )}
+          </div>
         )}
 
         {/* Right: Inline live interactive prototype preview */}
@@ -388,7 +525,9 @@ export function Step3Prototype({
           className={`mac-card ambra-light-card flex min-w-0 flex-col p-5 sm:p-6 ${
             isPreviewExpanded
               ? "ambra-expand-enter min-h-[75vh] lg:col-span-12"
-              : "lg:col-span-7"
+              : showLeftPanel
+                ? "lg:col-span-7"
+                : "lg:col-span-12"
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -406,11 +545,11 @@ export function Step3Prototype({
                   <span>新窗口打开</span>
                 </button>
               )}
-              {hasPrototype && (
+              {hasPrototype && !readOnly && (
                 <button
                   type="button"
                   onClick={onClearPrototype}
-                  disabled={Boolean(busy)}
+                  disabled={actionLocked}
                   title="清空当前交互原型"
                   className="mac-btn-subtle px-3 py-1.5 text-xs"
                 >
@@ -426,17 +565,58 @@ export function Step3Prototype({
             </div>
           </div>
 
-          <div className="mt-4 flex-1">
+          <div ref={previewContainerRef} className="mt-4 flex-1">
             {hasPrototype ? (
-              <iframe
-                key={prototypePreviewUrl || "inline"}
-                srcDoc={prototypeHtml}
-                sandbox="allow-scripts"
-                title="交互原型预览"
-                className={`${
-                  isPreviewExpanded ? "h-[70vh]" : "h-[560px]"
-                } w-full rounded-2xl border border-black/[0.08] bg-white`}
-              />
+              isPreviewExpanded ? (
+                <iframe
+                  key={prototypePreviewUrl || "inline"}
+                  srcDoc={prototypeHtml}
+                  sandbox="allow-scripts"
+                  title="交互原型预览"
+                  className="h-[78vh] w-full rounded-2xl border border-black/[0.08] bg-white"
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  <div
+                    className="group relative w-full overflow-hidden rounded-2xl border border-black/[0.08] bg-white shadow-[0_4px_16px_rgba(15,23,42,0.05)]"
+                    style={{ height: thumbHeight }}
+                  >
+                    <iframe
+                      key={prototypePreviewUrl || "inline"}
+                      srcDoc={prototypeHtml}
+                      sandbox="allow-scripts"
+                      title="交互原型等比缩略预览"
+                      tabIndex={-1}
+                      style={{
+                        width: PROTOTYPE_STAGE_WIDTH,
+                        height: PROTOTYPE_STAGE_HEIGHT,
+                        transform: `scale(${thumbScale})`,
+                        transformOrigin: "top left",
+                      }}
+                      className="pointer-events-none block border-0 bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onToggleExpand("step3-preview")}
+                      aria-label="放大体验交互原型"
+                      title="点击放大以全尺寸体验可点击交互原型"
+                      className="absolute inset-0 flex cursor-zoom-in items-center justify-center bg-black/0 transition duration-200 hover:bg-black/[0.14] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#18181b]"
+                    >
+                      <span className="inline-flex items-center gap-2 rounded-full border border-white/80 bg-[#18181b]/88 px-4 py-2 text-xs font-semibold text-white opacity-0 shadow-lg backdrop-blur-md transition duration-200 group-hover:scale-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        点击放大体验交互原型
+                      </span>
+                    </button>
+                    <span className="pointer-events-none absolute right-3 bottom-3 inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white/90 px-3 py-1 text-[11px] font-medium text-[#18181b] shadow-sm backdrop-blur-md transition group-hover:opacity-0">
+                      <Maximize2 className="h-3 w-3 text-[#52525b]" />
+                      点击放大体验（{Math.round(thumbScale * 100)}%）
+                    </span>
+                  </div>
+                  <p className="text-center text-xs text-[#71717a]">
+                    已按 {PROTOTYPE_STAGE_WIDTH}×{PROTOTYPE_STAGE_HEIGHT} 桌面尺寸等比缩放预览，避免小窗错位；点击画面或右上角放大即可全尺寸交互体验
+                  </p>
+                </div>
+              )
             ) : (
               <div
                 className={`flex ${
@@ -473,13 +653,15 @@ export function Step3Prototype({
           className="mac-card ambra-light-card p-4 sm:px-6 sm:py-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm font-medium text-[#18181b]">
-              <Camera className="h-4 w-4 shrink-0 text-[#52525b]" />
-              <span>
-                自动截取的交互原型图（{prototypeCaptures.length} 张）·{" "}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#18181b]">
+                <Camera className="h-4 w-4 shrink-0 text-[#52525b]" />
+                <span>将嵌入 PRD 的原型配图（{prototypeCaptures.length} 张）</span>
+              </div>
+              <span className="text-xs text-[#71717a]">
                 {busy === "prototype-capture"
-                  ? "正在自动截屏..."
-                  : "已就绪，将自动嵌入 PRD"}
+                  ? "正在自动截屏…"
+                  : "生成 PRD 时将自动插入对应章节，可点图放大、修改图注或删除不需要的图"}
               </span>
             </div>
 
@@ -487,7 +669,7 @@ export function Step3Prototype({
               <button
                 type="button"
                 onClick={onRecapturePrototype}
-                disabled={Boolean(busy)}
+                disabled={actionLocked}
                 className="mac-btn-secondary px-3 py-1.5 text-xs"
               >
                 {busy === "prototype-capture" ? (
@@ -504,7 +686,7 @@ export function Step3Prototype({
                 onClick={() => setCapturesOpen((prev) => !prev)}
                 className="mac-btn-subtle px-3 py-1.5 text-xs"
               >
-                <span>{capturesOpen ? "收起" : "展开微调"}</span>
+                <span>{capturesOpen ? "收起" : "展开管理"}</span>
                 {capturesOpen ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
@@ -521,48 +703,58 @@ export function Step3Prototype({
                   {prototypeCaptures.map((cap, index) => (
                     <div
                       key={cap.id}
-                      className="mac-subcard relative flex flex-col overflow-hidden"
+                      className="mac-subcard group relative flex flex-col overflow-hidden"
                     >
-                      <div className="relative h-40 w-full bg-white/85">
+                      <div className="relative h-40 w-full overflow-hidden bg-white/85">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={cap.dataUrl}
                           alt={cap.title || `原型图 ${index + 1}`}
-                          className="h-full w-full object-contain"
+                          className="h-full w-full object-contain transition duration-300 ease-out group-hover:scale-[1.03]"
                         />
-                        <button
-                          type="button"
-                          aria-label={`移除原型图 ${index + 1}`}
-                          disabled={Boolean(busy)}
-                          onClick={() => onRemoveCapture(cap.id)}
-                          className="absolute right-2 top-2 rounded-full bg-[#18181b]/80 p-1 text-white ring-1 ring-white/40 transition hover:bg-red-600/90 disabled:opacity-45"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2.5 bg-black/0 backdrop-blur-0 transition-[background-color,backdrop-filter] duration-200 ease-out group-hover:pointer-events-auto group-hover:bg-black/45 group-hover:backdrop-blur-[2px] group-focus-within:pointer-events-auto group-focus-within:bg-black/45 group-focus-within:backdrop-blur-[2px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewImage({
+                                src: cap.dataUrl,
+                                title: cap.title || `原型图 ${index + 1}`,
+                              })
+                            }
+                            aria-label={`放大查看原型图 ${index + 1}`}
+                            title="放大查看"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/95 px-3.5 text-xs font-medium text-[#18181b] opacity-0 shadow-md translate-y-2 scale-95 transition-all duration-200 ease-out delay-0 hover:bg-white group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-hover:delay-75 group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100"
+                          >
+                            <Maximize2 className="h-3.5 w-3.5" />
+                            <span>放大</span>
+                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              aria-label={`删除原型图 ${index + 1}`}
+                              title="删除此配图（不嵌入 PRD）"
+                              disabled={actionLocked}
+                              onClick={() => onRemoveCapture(cap.id)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-red-600/95 px-3.5 text-xs font-medium text-white opacity-0 shadow-md translate-y-2 scale-95 transition-all duration-200 ease-out delay-0 hover:bg-red-600 group-hover:translate-y-0 group-hover:scale-100 group-hover:opacity-100 group-hover:disabled:opacity-45 group-hover:delay-150 group-focus-within:translate-y-0 group-focus-within:scale-100 group-focus-within:opacity-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>删除</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="space-y-2 p-3">
+                      <div className="border-t border-black/[0.06] p-2.5">
                         <input
                           value={cap.title}
-                          disabled={Boolean(busy)}
+                          aria-label={`原型图 ${index + 1} 图注名称`}
+                          disabled={actionLocked}
                           onChange={(event) =>
                             onUpdateCapture(cap.id, {
                               title: event.target.value,
                             })
                           }
-                          placeholder="界面名称"
+                          placeholder="输入配图标题（将用作 PRD 图注）"
                           className="mac-input w-full rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        />
-                        <textarea
-                          rows={2}
-                          value={cap.note}
-                          disabled={Boolean(busy)}
-                          onChange={(event) =>
-                            onUpdateCapture(cap.id, {
-                              note: event.target.value,
-                            })
-                          }
-                          placeholder="界面交互说明（用于自动匹配 PRD 章节及图下说明）"
-                          className="mac-input w-full resize-y rounded-lg px-2.5 py-1.5 text-xs"
                         />
                       </div>
                     </div>
@@ -576,6 +768,42 @@ export function Step3Prototype({
             </div>
           )}
         </section>
+      )}
+
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewImage.title || "查看大图"}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPreviewImage(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/35 p-4 backdrop-blur-md"
+        >
+          <div className="mac-card flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden bg-white/95 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 border-b border-black/[0.08] px-5 py-3">
+              <span className="truncate text-sm font-semibold text-[#18181b]">
+                {previewImage.title || "图片预览"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="关闭大图预览"
+                className="mac-btn-icon h-8 w-8 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#f8f9fb] p-4">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImage.src}
+                alt={previewImage.title || "图片预览"}
+                className="max-h-[78vh] w-auto rounded-lg border border-black/[0.08] bg-white object-contain shadow-sm"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

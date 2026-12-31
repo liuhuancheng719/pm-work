@@ -111,6 +111,12 @@ export function PrdReviewPanel({
   const [severityFilter, setSeverityFilter] = useState<PrdReviewSeverity>("high");
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [optionDrafts, setOptionDrafts] = useState<Record<string, string>>({});
+  const [selectedChoiceByIssue, setSelectedChoiceByIssue] = useState<
+    Record<string, string>
+  >({});
+  const [editDraftOpenByIssue, setEditDraftOpenByIssue] = useState<
+    Record<string, boolean>
+  >({});
 
   function pickDefaultSeverity(round: PrdReviewRound | undefined): PrdReviewSeverity {
     if (!round) return "high";
@@ -544,202 +550,259 @@ export function PrdReviewPanel({
                                   </button>
                                 )}
                               </div>
-                            ) : hasFixOptions ? (
-                              <div>
-                                <div className="mb-2 flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#3f3f46]">
-                                    <Wand2 className="h-3 w-3 text-[#18181b]" />
-                                    处理方案（请查看以下 {issue.fixOptions!.length} 个方案并选择其一应用到 PRD）
-                                  </span>
-                                </div>
-                                <div
-                                  className={`grid gap-2 ${
-                                    issue.fixOptions!.length === 1
-                                      ? "grid-cols-1"
-                                      : issue.fixOptions!.length === 2
-                                        ? "grid-cols-1 md:grid-cols-2"
-                                        : "grid-cols-1 md:grid-cols-3"
-                                  }`}
-                                >
-                                  {issue.fixOptions!.map((opt, optIdx) => {
-                                    const draftKey = `${activeRound.round}:${issue.id}:${opt.id}`;
-                                    const draftReplacement = optionDrafts[draftKey] ?? opt.replacement;
-                                    const isEdited =
-                                      draftKey in optionDrafts &&
-                                      optionDrafts[draftKey] !== opt.replacement;
-                                    return (
-                                    <div
-                                      key={opt.id}
-                                      className={`flex flex-col justify-between rounded-xl border p-2.5 transition ${
-                                        opt.recommended
-                                          ? "border-[#18181b]/25 bg-[#f8fafc] shadow-[0_1px_4px_rgba(15,23,42,0.05)]"
-                                          : "border-black/[0.08] bg-white"
-                                      }`}
-                                    >
-                                      <div>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                          <span className="text-[10px] font-semibold text-[#71717a]">
-                                            方案 {optIdx + 1}
-                                          </span>
-                                          {opt.recommended && (
-                                            <span className="rounded bg-[#18181b] px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                              推荐
+                            ) : hasFixOptions ? (() => {
+                              const issueKey = `${activeRound.round}:${issue.id}`;
+                              const selectedChoice = selectedChoiceByIssue[issueKey] ?? "";
+                              const isCustomSelected = selectedChoice === "__custom__";
+                              const selectedOption = issue.fixOptions!.find(
+                                (o) => o.id === selectedChoice
+                              );
+                              const selectedDraftKey = selectedOption
+                                ? `${issueKey}:${selectedOption.id}`
+                                : "";
+                              const selectedDraftText = selectedOption
+                                ? optionDrafts[selectedDraftKey] ?? selectedOption.replacement
+                                : "";
+                              const isSelectedEdited =
+                                Boolean(selectedOption) &&
+                                selectedDraftKey in optionDrafts &&
+                                optionDrafts[selectedDraftKey] !== selectedOption!.replacement;
+                              const isEditOpen = Boolean(editDraftOpenByIssue[issueKey]);
+                              const controlsDisabled = Boolean(
+                                disabled ||
+                                  isApplying ||
+                                  applyingIssueId ||
+                                  generatingOptionsIssueId
+                              );
+
+                              return (
+                                <div className="space-y-3">
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    {issue.fixOptions!.map((opt, optIdx) => {
+                                      const isSelected = selectedChoice === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          disabled={controlsDisabled}
+                                          onClick={() => {
+                                            setSelectedChoiceByIssue((prev) => ({
+                                              ...prev,
+                                              [issueKey]: isSelected ? "" : opt.id,
+                                            }));
+                                          }}
+                                          className={`flex flex-col justify-between gap-1.5 rounded-xl border px-4 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                            isSelected
+                                              ? "border-[#18181b] bg-[#18181b] text-white shadow-sm"
+                                              : "border-black/[0.1] bg-white text-[#18181b] hover:border-black/[0.26] hover:bg-[#fafafa]"
+                                          }`}
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <span className="flex min-w-0 items-start gap-2.5">
+                                              <span
+                                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                                  isSelected
+                                                    ? "bg-white/20 text-white"
+                                                    : "bg-black/[0.06] text-[#52525b]"
+                                                }`}
+                                              >
+                                                {optIdx + 1}
+                                              </span>
+                                              <span className="text-sm font-semibold leading-snug break-words">
+                                                {opt.label}
+                                              </span>
                                             </span>
+                                            {opt.recommended && (
+                                              <span
+                                                className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                  isSelected
+                                                    ? "bg-white/20 text-white"
+                                                    : "bg-emerald-50 text-emerald-700"
+                                                }`}
+                                              >
+                                                推荐
+                                              </span>
+                                            )}
+                                          </div>
+                                          {opt.rationale && (
+                                            <p
+                                              className={`pl-7 text-xs leading-relaxed ${
+                                                isSelected ? "text-white/80" : "text-[#52525b]"
+                                              }`}
+                                            >
+                                              {opt.rationale}
+                                            </p>
                                           )}
-                                          <span className="rounded bg-black/[0.045] px-1.5 py-0.5 text-[10px] text-[#52525b]">
-                                            {opt.mode === "append" ? "补充条款" : "替换原文"}
+                                        </button>
+                                      );
+                                    })}
+
+                                    {onApplyCustomFix && (
+                                      <button
+                                        type="button"
+                                        disabled={controlsDisabled}
+                                        onClick={() =>
+                                          setSelectedChoiceByIssue((prev) => ({
+                                            ...prev,
+                                            [issueKey]: isCustomSelected ? "" : "__custom__",
+                                          }))
+                                        }
+                                        className={`flex items-center gap-2.5 rounded-xl border border-dashed px-4 py-3 text-left text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                          isCustomSelected
+                                            ? "border-[#18181b]/45 bg-[#f4f4f5] text-[#18181b]"
+                                            : "border-black/[0.16] bg-white/60 text-[#52525b] hover:border-black/[0.3] hover:bg-white hover:text-[#18181b]"
+                                        }`}
+                                      >
+                                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-[11px] font-semibold text-[#52525b]">
+                                          +
+                                        </span>
+                                        <span>自定义修改…</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {selectedOption && (
+                                    <div className="space-y-2.5 rounded-xl border border-black/[0.1] bg-[#fafafa] p-3">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditDraftOpenByIssue((prev) => ({
+                                              ...prev,
+                                              [issueKey]: !isEditOpen,
+                                            }))
+                                          }
+                                          className="inline-flex items-center gap-1 text-xs font-medium text-[#52525b] transition hover:text-[#18181b]"
+                                        >
+                                          {isEditOpen ? (
+                                            <ChevronUp className="h-3.5 w-3.5" />
+                                          ) : (
+                                            <ChevronDown className="h-3.5 w-3.5" />
+                                          )}
+                                          <span>
+                                            {isEditOpen
+                                              ? "收起拟写入内容"
+                                              : "查看 / 微调拟写入内容"}
                                           </span>
-                                        </div>
+                                          <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#71717a]">
+                                            {selectedOption.mode === "append"
+                                              ? "补充条款"
+                                              : "替换原文"}
+                                          </span>
+                                        </button>
 
-                                        <p className="mt-1.5 text-xs font-semibold leading-snug text-[#18181b]">
-                                          {opt.label}
-                                        </p>
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            controlsDisabled ||
+                                            !onApplyFix ||
+                                            !selectedDraftText.trim()
+                                          }
+                                          onClick={() =>
+                                            onApplyFix?.(activeRound.round, issue, {
+                                              ...selectedOption,
+                                              replacement: selectedDraftText,
+                                            })
+                                          }
+                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-45"
+                                        >
+                                          {isApplying ? (
+                                            <>
+                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                              正在修改 PRD…
+                                            </>
+                                          ) : isSelectedEdited ? (
+                                            "按微调内容修改 PRD"
+                                          ) : (
+                                            "应用所选方案并修改 PRD"
+                                          )}
+                                        </button>
+                                      </div>
 
-                                        {opt.rationale && (
-                                          <p className="mt-1 text-[11px] leading-relaxed text-[#52525b]">
-                                            {opt.rationale}
-                                          </p>
-                                        )}
-
-                                        <div className="mt-2 rounded-lg border border-black/[0.08] bg-white px-2 py-1.5 focus-within:border-[#18181b]/35">
+                                      {isEditOpen && (
+                                        <div className="rounded-lg border border-black/[0.08] bg-white px-3 py-2 focus-within:border-[#18181b]/35">
                                           <div className="mb-1 flex items-center justify-between gap-2">
-                                            <span className="text-[10px] font-medium text-[#71717a]">
-                                              拟写入内容（可直接修改）：
+                                            <span className="text-[11px] font-medium text-[#71717a]">
+                                              拟写入内容（可直接微调）：
                                             </span>
-                                            {isEdited && (
+                                            {isSelectedEdited && (
                                               <button
                                                 type="button"
                                                 onClick={() =>
                                                   setOptionDrafts((prev) => {
                                                     const next = { ...prev };
-                                                    delete next[draftKey];
+                                                    delete next[selectedDraftKey];
                                                     return next;
                                                   })
                                                 }
-                                                className="text-[10px] font-medium text-[#52525b] underline-offset-2 hover:text-[#18181b] hover:underline"
+                                                className="text-[11px] font-medium text-[#52525b] underline-offset-2 hover:text-[#18181b] hover:underline"
                                               >
                                                 恢复原文案
                                               </button>
                                             )}
                                           </div>
                                           <textarea
-                                            value={draftReplacement}
+                                            value={selectedDraftText}
                                             onChange={(e) =>
                                               setOptionDrafts((prev) => ({
                                                 ...prev,
-                                                [draftKey]: e.target.value,
+                                                [selectedDraftKey]: e.target.value,
                                               }))
                                             }
                                             rows={4}
                                             disabled={disabled || isApplying}
-                                            aria-label={`方案 ${optIdx + 1} 拟写入内容`}
-                                            className="min-h-[88px] w-full resize-y bg-transparent font-sans text-[11px] leading-relaxed text-[#27272a] outline-none placeholder:text-[#a1a1aa] disabled:opacity-60"
+                                            aria-label="拟写入内容"
+                                            className="min-h-[88px] w-full resize-y bg-transparent font-sans text-xs leading-relaxed text-[#18181b] outline-none placeholder:text-[#a1a1aa] disabled:opacity-60"
                                           />
                                         </div>
-                                      </div>
-
-                                      <button
-                                        type="button"
-                                        disabled={
-                                          disabled ||
-                                          isApplying ||
-                                          Boolean(applyingIssueId) ||
-                                          Boolean(generatingOptionsIssueId) ||
-                                          !onApplyFix ||
-                                          !draftReplacement.trim()
-                                        }
-                                        onClick={() =>
-                                          onApplyFix?.(activeRound.round, issue, {
-                                            ...opt,
-                                            replacement: draftReplacement,
-                                          })
-                                        }
-                                        className={`mt-2.5 inline-flex w-full items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition disabled:opacity-50 ${
-                                          opt.recommended
-                                            ? "bg-[#18181b] text-white hover:bg-[#27272a]"
-                                            : "border border-black/[0.12] bg-white text-[#18181b] hover:border-black/30 hover:bg-black/[0.03]"
-                                        }`}
-                                      >
-                                        {isApplying ? (
-                                          <>
-                                            <Loader2 className="h-3 w-3 animate-spin" />
-                                            正在按此方案改写…
-                                          </>
-                                        ) : isEdited ? (
-                                          "按修改后内容写入"
-                                        ) : (
-                                          "选择此方案并修改"
-                                        )}
-                                      </button>
-                                    </div>
-                                    );
-                                  })}
-                                </div>
-
-                                {onApplyCustomFix && (
-                                  <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-black/[0.07] bg-black/[0.02] p-1.5">
-                                    <input
-                                      type="text"
-                                      value={customDrafts[issue.id] ?? ""}
-                                      onChange={(e) =>
-                                        setCustomDrafts((prev) => ({
-                                          ...prev,
-                                          [issue.id]: e.target.value,
-                                        }))
-                                      }
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter") {
-                                          e.preventDefault();
-                                          const text = (customDrafts[issue.id] ?? "").trim();
-                                          if (
-                                            text &&
-                                            !disabled &&
-                                            !isApplying &&
-                                            !applyingIssueId &&
-                                            !generatingOptionsIssueId
-                                          ) {
-                                            onApplyCustomFix(activeRound.round, issue, text);
-                                          }
-                                        }
-                                      }}
-                                      disabled={
-                                        disabled ||
-                                        isApplying ||
-                                        Boolean(applyingIssueId) ||
-                                        Boolean(generatingOptionsIssueId)
-                                      }
-                                      placeholder="三个方案都不满意？输入你的改法或口径，直接按你的要求修改 PRD…"
-                                      className="h-7 min-w-[220px] flex-1 rounded-md border border-black/[0.08] bg-white px-2.5 text-xs text-[#18181b] placeholder:text-[#a1a1aa] focus:border-[#18181b]/40 focus:outline-none disabled:opacity-50"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        disabled ||
-                                        isApplying ||
-                                        Boolean(applyingIssueId) ||
-                                        Boolean(generatingOptionsIssueId) ||
-                                        !(customDrafts[issue.id] ?? "").trim()
-                                      }
-                                      onClick={() => {
-                                        const text = (customDrafts[issue.id] ?? "").trim();
-                                        if (!text) return;
-                                        onApplyCustomFix(activeRound.round, issue, text);
-                                      }}
-                                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#18181b] px-3 text-[11px] font-medium text-white transition hover:bg-[#27272a] disabled:opacity-40"
-                                    >
-                                      {isApplying ? (
-                                        <>
-                                          <Loader2 className="h-3 w-3 animate-spin" />
-                                          修改中…
-                                        </>
-                                      ) : (
-                                        "按我的要求修改"
                                       )}
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            ) : null}
+                                    </div>
+                                  )}
+
+                                  {isCustomSelected && onApplyCustomFix && (
+                                    <div className="space-y-2 rounded-xl border border-black/[0.1] bg-[#fafafa] p-3">
+                                      <textarea
+                                        rows={2}
+                                        value={customDrafts[issue.id] ?? ""}
+                                        onChange={(e) =>
+                                          setCustomDrafts((prev) => ({
+                                            ...prev,
+                                            [issue.id]: e.target.value,
+                                          }))
+                                        }
+                                        disabled={controlsDisabled}
+                                        placeholder="输入你的改法或口径，直接按你的要求修改 PRD…"
+                                        className="mac-input block w-full p-2.5 text-sm leading-relaxed text-[#18181b]"
+                                      />
+                                      <div className="flex justify-end">
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            controlsDisabled ||
+                                            !(customDrafts[issue.id] ?? "").trim()
+                                          }
+                                          onClick={() => {
+                                            const text = (customDrafts[issue.id] ?? "").trim();
+                                            if (!text) return;
+                                            onApplyCustomFix(activeRound.round, issue, text);
+                                          }}
+                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-40"
+                                        >
+                                          {isApplying ? (
+                                            <>
+                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                              修改中…
+                                            </>
+                                          ) : (
+                                            "按我的要求修改 PRD"
+                                          )}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })() : null}
                             </div>
                           )}
                       </div>

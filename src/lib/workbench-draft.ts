@@ -7,6 +7,7 @@ import type {
   PrdReviewRound,
   PrdReviewSeverity,
   PrototypeCaptureItem,
+  RequirementAttachment,
   ScreenshotItem,
   WorkflowState,
   WorkflowStep,
@@ -33,6 +34,7 @@ export function createInitialState(): WorkflowState {
     poolId: "",
     currentStep: 1,
     requirement: "",
+    requirementFiles: [],
     clarification: null,
     enabledMcpIds: [],
     enableCodeMatch: false,
@@ -55,6 +57,7 @@ export function createInitialState(): WorkflowState {
     prototypeCaptures: [],
     prototypeDescription: "",
     prototypeEditPrompt: "",
+    prototypeHistory: [],
     prototypeConfirmed: false,
     prdMarkdown: "",
     prdReviewRounds: [],
@@ -451,6 +454,32 @@ function hasSubstantiveContent(state: WorkflowState, defaultTitle: string): bool
   );
 }
 
+function parseRequirementFiles(
+  value: unknown,
+  fallback: RequirementAttachment[]
+): RequirementAttachment[] {
+  if (!Array.isArray(value)) return fallback;
+  const items: RequirementAttachment[] = [];
+  for (const entry of value.slice(0, 10)) {
+    if (!entry || typeof entry !== "object") continue;
+    const raw = entry as Record<string, unknown>;
+    if (
+      typeof raw.id === "string" &&
+      typeof raw.name === "string" &&
+      typeof raw.text === "string"
+    ) {
+      items.push({
+        id: raw.id,
+        name: raw.name,
+        size: typeof raw.size === "number" && Number.isFinite(raw.size) ? raw.size : 0,
+        ext: typeof raw.ext === "string" ? raw.ext : "txt",
+        text: raw.text,
+      });
+    }
+  }
+  return items;
+}
+
 export function hydrateWorkflowState(
   parsed: unknown,
   fallback: WorkflowState
@@ -473,6 +502,10 @@ export function hydrateWorkflowState(
     currentStep: asWorkflowStep(parsed.currentStep, fallback.currentStep),
 
     requirement: asString(parsed.requirement, fallback.requirement),
+    requirementFiles: parseRequirementFiles(
+      parsed.requirementFiles,
+      fallback.requirementFiles ?? []
+    ),
     clarification: parseClarification(parsed.clarification, fallback.clarification),
     enabledMcpIds: Array.isArray(parsed.enabledMcpIds)
       ? parsed.enabledMcpIds.filter((id): id is string => typeof id === "string")
@@ -516,6 +549,10 @@ export function hydrateWorkflowState(
     ),
     prototypeDescription: asString(parsed.prototypeDescription, fallback.prototypeDescription),
     prototypeEditPrompt: asString(parsed.prototypeEditPrompt, fallback.prototypeEditPrompt),
+    prototypeHistory: parseFlowchartHistory(
+      parsed.prototypeHistory,
+      fallback.prototypeHistory ?? []
+    ),
     prototypeConfirmed: asBoolean(parsed.prototypeConfirmed, fallback.prototypeConfirmed),
 
     prdMarkdown: asString(parsed.prdMarkdown, fallback.prdMarkdown),

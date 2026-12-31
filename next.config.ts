@@ -48,6 +48,9 @@ export default function nextConfig(phase: string): NextConfig {
       "*": traceIgnoreGlobs,
     },
     devIndicators: false,
+    experimental: {
+      middlewareClientMaxBodySize: "50mb",
+    },
     images: {
       unoptimized: true,
     },

@@ -254,6 +254,10 @@ export function WorkbenchApp() {
   function isStepUnlocked(step: WorkflowStep) {
     return step === 1 || state.currentStep === step || unlockedSteps.includes(step);
   }
+  const maxUnlockedStep = Math.max(1, ...unlockedSteps);
+  const step1Locked = maxUnlockedStep > 1;
+  const step2Locked = maxUnlockedStep > 2;
+  const step3Locked = maxUnlockedStep > 3;
 
   const readingScreenshots = useRef(false);
   const screenshotUploadVersion = useRef(0);
@@ -1072,6 +1076,21 @@ export function WorkbenchApp() {
     }
   }
 
+  function handleRemoveLocalKnowledgeMatch(filePath: string) {
+    setState((prev) => {
+      if (!prev.localKnowledgeMatchResult) return prev;
+      return {
+        ...prev,
+        localKnowledgeMatchResult: {
+          ...prev.localKnowledgeMatchResult,
+          matches: prev.localKnowledgeMatchResult.matches.filter(
+            (item) => item.filePath !== filePath
+          ),
+        },
+      };
+    });
+  }
+
   function handleToggleArchiveOnComplete(next: boolean) {
     if (next && !config.prdArchiveDir.trim()) {
       openSettings("local-kb");
@@ -1391,15 +1410,35 @@ export function WorkbenchApp() {
       );
       if (version !== screenshotUploadVersion.current) return;
       const captures = Array.isArray(json.captures) ? json.captures : [];
-      setState((prev) => ({
-        ...prev,
-        prototypeHtml: json.html,
-        prototypePreviewUrl: json.previewUrl,
-        prototypeCaptures: captures,
-        prototypeConfirmed: false,
-        prototypeEditPrompt:
-          isEdit && prev.prototypeEditPrompt === editPromptSnapshot ? "" : prev.prototypeEditPrompt,
-      }));
+      setState((prev) => {
+        const prevHistory = prev.prototypeHistory ?? [];
+        const nextHistory =
+          isEdit && editPromptSnapshot
+            ? [
+                ...prevHistory,
+                {
+                  round: prevHistory.length + 1,
+                  note: editPromptSnapshot,
+                  time: new Date().toLocaleTimeString("zh-CN", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                },
+              ]
+            : prevHistory;
+        return {
+          ...prev,
+          prototypeHtml: json.html,
+          prototypePreviewUrl: json.previewUrl,
+          prototypeCaptures: captures,
+          prototypeHistory: nextHistory,
+          prototypeConfirmed: false,
+          prototypeEditPrompt:
+            isEdit && prev.prototypeEditPrompt === editPromptSnapshot
+              ? ""
+              : prev.prototypeEditPrompt,
+        };
+      });
       if (json.captureWarning) {
         showInfo(`原型已生成。${json.captureWarning}`);
       } else if (captures.length > 0) {
@@ -1421,6 +1460,7 @@ export function WorkbenchApp() {
       prototypePreviewUrl: "",
       prototypeCaptures: [],
       prototypeEditPrompt: "",
+      prototypeHistory: [],
       prototypeConfirmed: false,
     }));
     showInfo("已清空交互原型，进入下一步将按需求/参考截图生成 PRD");
@@ -3321,6 +3361,7 @@ export function WorkbenchApp() {
                 onToggleLocalKnowledge={handleToggleLocalKnowledge}
                 onOpenLocalKbSettings={() => openSettings("local-kb")}
                 onSearchLocalKnowledge={() => void handleSearchLocalKnowledge()}
+                onRemoveLocalKnowledgeMatch={handleRemoveLocalKnowledgeMatch}
                 clarification={clarification}
                 clarificationStale={clarificationStale}
                 onClarify={() => void handleClarifyRequirement()}
@@ -3333,14 +3374,55 @@ export function WorkbenchApp() {
                 onJumpToPrd={enterStep4AndMaybeGenerate}
                 busy={busy}
                 listening={listening}
+                readOnly={step1Locked}
               />
             )}
 
             {/* STEP 2 */}
             {state.currentStep === 2 && (
+              <div className="space-y-5">
+                {step2Locked && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-white/80 px-4 py-2.5 text-xs text-[#52525b] shadow-2xs"
+                  >
+                    <span className="font-medium text-[#18181b]">
+                      当前步骤已完成，处于只读回顾模式（可查看与放大流程图，功能按钮已锁定）
+                    </span>
+                  </div>
+                )}
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                {expandedModule !== "step2-viewer" && (
-                  <div className="space-y-5 lg:col-span-5">
+                {expandedModule !== "step2-viewer" && (!step2Locked || state.flowchartHistory.length > 0) && (
+                  <div className={`space-y-5 ${step2Locked ? "lg:col-span-4" : "lg:col-span-5"}`}>
+                    {step2Locked ? (
+                      <div
+                        onPointerMove={handleCardLightMove}
+                        className="mac-card ambra-light-card p-5 sm:p-6"
+                      >
+                        <div className="text-sm font-semibold text-[#18181b]">
+                          流程图调整记录（{state.flowchartHistory.length} 次）
+                        </div>
+                        <div className="mt-3 max-h-[520px] space-y-2 overflow-y-auto pr-0.5 text-xs">
+                          {[...state.flowchartHistory].reverse().map((item) => (
+                            <div
+                              key={item.round}
+                              className="rounded-xl border border-black/[0.06] bg-white/80 px-3.5 py-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717a]">
+                                <span className="font-semibold text-[#52525b]">
+                                  第 {item.round} 次
+                                </span>
+                                <span className="tabular-nums">{item.time}</span>
+                              </div>
+                              <p className="mt-1 whitespace-pre-wrap leading-relaxed text-[#18181b]">
+                                {item.note}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <>
                     <div
                       onPointerMove={handleCardLightMove}
                       className="mac-card ambra-light-card p-5 sm:p-6"
@@ -3361,16 +3443,20 @@ export function WorkbenchApp() {
                               id="flowchart-feedback"
                               rows={4}
                               value={state.flowchartFeedback}
+                              readOnly={step2Locked}
                               onChange={(event) => {
+                                if (step2Locked) return;
                                 const flowchartFeedback = event.target.value;
                                 setState((prev) => ({ ...prev, flowchartFeedback }));
                               }}
                               placeholder="输入修改意见，例如：增加审批驳回分支"
                               className="block w-full resize-y rounded-2xl bg-transparent p-4 pb-12 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
                             />
-                            <div className="absolute right-3 bottom-3 z-10">
-                              {renderPromptActions("flowchartFeedback")}
-                            </div>
+                            {!step2Locked && (
+                              <div className="absolute right-3 bottom-3 z-10">
+                                {renderPromptActions("flowchartFeedback")}
+                              </div>
+                            )}
                           </div>
 
                           {state.flowchartHistory.length > 0 && (
@@ -3413,7 +3499,9 @@ export function WorkbenchApp() {
                               Boolean(state.flowchartMermaid && state.flowchartFeedback.trim())
                             )
                           }
-                          disabled={Boolean(busy || listening || !state.requirement.trim())}
+                          disabled={Boolean(
+                            busy || listening || step2Locked || !state.requirement.trim()
+                          )}
                           className="mac-btn-primary px-5 py-2.5"
                         >
                           {busy === "flowchart" ? (
@@ -3444,7 +3532,7 @@ export function WorkbenchApp() {
                         <button
                           type="button"
                           onClick={enterStep3}
-                          disabled={Boolean(busy || listening)}
+                          disabled={Boolean(busy || listening || step2Locked)}
                           className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -3466,7 +3554,7 @@ export function WorkbenchApp() {
                         <button
                           type="button"
                           onClick={enterStep4AndMaybeGenerate}
-                          disabled={Boolean(busy || listening)}
+                          disabled={Boolean(busy || listening || step2Locked)}
                           className="group flex flex-col justify-between gap-3 rounded-[10px] border border-white/85 bg-white/55 p-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-black/20 hover:bg-white/85 hover:shadow-[0_8px_22px_rgba(15,23,42,0.08)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:border-white/85 disabled:hover:bg-white/55 disabled:hover:shadow-none"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -3486,6 +3574,8 @@ export function WorkbenchApp() {
                         </button>
                       </div>
                     </div>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -3493,7 +3583,11 @@ export function WorkbenchApp() {
                   className={`flex min-w-0 flex-col ${
                     expandedModule === "step2-viewer"
                       ? "ambra-expand-enter min-h-[75vh] lg:col-span-12"
-                      : "min-h-[560px] lg:col-span-7"
+                      : step2Locked
+                        ? state.flowchartHistory.length > 0
+                          ? "min-h-[560px] lg:col-span-8"
+                          : "min-h-[640px] lg:col-span-12"
+                        : "min-h-[560px] lg:col-span-7"
                   }`}
                 >
                   <div className="flex-1">
@@ -3513,6 +3607,7 @@ export function WorkbenchApp() {
                   </div>
                 </div>
               </div>
+              </div>
             )}
 
             {/* STEP 3 */}
@@ -3526,7 +3621,9 @@ export function WorkbenchApp() {
                 prototypeCaptures={state.prototypeCaptures}
                 prototypeDescription={state.prototypeDescription}
                 prototypeEditPrompt={state.prototypeEditPrompt}
+                prototypeHistory={state.prototypeHistory ?? []}
                 busy={busy}
+                readOnly={step3Locked}
                 expandedModule={expandedModule}
                 onToggleExpand={toggleExpand}
                 onAddScreenshots={(files, pasted) => void addScreenshots(files, pasted)}

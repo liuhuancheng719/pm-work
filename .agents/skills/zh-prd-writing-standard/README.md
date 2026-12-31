@@ -43,7 +43,7 @@ prd-writing-kit/
 ├── README.md                      # 本安装与使用说明
 └── references/
     ├── writing-principles.md      # 通用表达规范、专项场景与常见雷区正反对照
-    ├── prd-structure.md           # 公司大需求模板骨架、三档裁剪、去重与 7 种业务写法
+    ├── prd-structure.md           # 公司大需求模板骨架、复杂度两档判定、防冗余与保关键锚点、7 种业务写法
     ├── review-checklist.md        # 分级自审、8 类专项审查视角与标点编号复查
     └── my-config.md               # 【你唯一需要维护的文件】个人默认值与产品术语
 ```

@@ -106,16 +106,95 @@ export async function capturePrototypeStates(
         };
       });
 
-      if (hasModal) {
-        return await page.screenshot({ type: "png", fullPage: false });
-      }
-      if (scrollHeight <= 2000) {
-        return await page.screenshot({ type: "png", fullPage: true });
-      }
-      return await page.screenshot({
-        type: "png",
-        clip: { x: 0, y: 0, width: VIEWPORT.width, height: 1800 },
+      await page.evaluate(() => {
+        const explicitSelectors = [
+          "[data-proto-chrome]",
+          "[data-prototype-bar]",
+          "[data-demo-bar]",
+          ".proto-bar",
+          ".prototype-bar",
+          ".proto-nav",
+          ".proto-header",
+          ".demo-bar",
+          ".demo-nav",
+          "#proto-bar",
+          "#prototype-bar",
+        ];
+        const toHide = new Set<HTMLElement>();
+        for (const selector of explicitSelectors) {
+          for (const el of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+            toHide.add(el);
+          }
+        }
+        // Heuristic fallback for unlabeled top prototype switcher bars
+        const topCandidates = Array.from(
+          document.querySelectorAll<HTMLElement>("body > div, body > header, body > nav")
+        );
+        for (const el of topCandidates) {
+          if (toHide.has(el)) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") continue;
+          const rect = el.getBoundingClientRect();
+          if (
+            rect.top <= 4 &&
+            rect.height >= 24 &&
+            rect.height <= 76 &&
+            rect.width >= window.innerWidth * 0.8
+          ) {
+            const text = (el.innerText || "").trim();
+            const hasProtoHint =
+              /原型|演示数据|重置演示|场景切换|切换页面|多页签/.test(text);
+            const hasSwitcherControls =
+              el.querySelectorAll("button, [data-nav], [data-tab]").length >= 2;
+            if (hasProtoHint && hasSwitcherControls) {
+              toHide.add(el);
+            }
+          }
+        }
+        for (const el of toHide) {
+          el.dataset.pmCapturePrevDisplay = el.style.getPropertyValue("display");
+          el.dataset.pmCapturePrevPriority = el.style.getPropertyPriority("display");
+          el.dataset.pmCaptureHidden = "1";
+          el.style.setProperty("display", "none", "important");
+        }
       });
+
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      );
+
+      let buf: Buffer;
+      try {
+        if (hasModal) {
+          buf = await page.screenshot({ type: "png", fullPage: false });
+        } else if (scrollHeight <= 2000) {
+          buf = await page.screenshot({ type: "png", fullPage: true });
+        } else {
+          buf = await page.screenshot({
+            type: "png",
+            clip: { x: 0, y: 0, width: VIEWPORT.width, height: 1800 },
+          });
+        }
+      } finally {
+        await page.evaluate(() => {
+          const hidden = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-pm-capture-hidden="1"]')
+          );
+          for (const el of hidden) {
+            const prev = el.dataset.pmCapturePrevDisplay ?? "";
+            const priority = el.dataset.pmCapturePrevPriority ?? "";
+            if (prev) {
+              el.style.setProperty("display", prev, priority);
+            } else {
+              el.style.removeProperty("display");
+            }
+            delete el.dataset.pmCaptureHidden;
+            delete el.dataset.pmCapturePrevDisplay;
+            delete el.dataset.pmCapturePrevPriority;
+          }
+        });
+      }
+      return buf;
     }
 
     // 1. Prefer explicit window.__PROTOTYPE_STATES__ exposed by the generated prototype

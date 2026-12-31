@@ -77,6 +77,7 @@ export interface Step1RequirementProps {
   onToggleLocalKnowledge: (enabled: boolean) => void;
   onOpenLocalKbSettings: () => void;
   onSearchLocalKnowledge: () => void;
+  onRemoveLocalKnowledgeMatch?: (filePath: string) => void;
   clarification: WorkflowState["clarification"];
   clarificationStale: boolean;
   onClarify: () => void;
@@ -91,6 +92,7 @@ export interface Step1RequirementProps {
   onJumpToPrd: () => void;
   busy: string;
   listening: PromptField | null;
+  readOnly?: boolean;
 }
 
 const MAX_UPLOAD_FILES = 10;
@@ -120,6 +122,7 @@ export function Step1Requirement({
   onToggleLocalKnowledge,
   onOpenLocalKbSettings,
   onSearchLocalKnowledge,
+  onRemoveLocalKnowledgeMatch,
   clarification,
   clarificationStale,
   onClarify,
@@ -130,17 +133,22 @@ export function Step1Requirement({
   onJumpToPrd,
   busy,
   listening,
+  readOnly = false,
 }: Step1RequirementProps) {
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const uploadNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [contextExpanded, setContextExpanded] = useState(true);
   const [prevRoundsExpanded, setPrevRoundsExpanded] = useState(false);
   const [customOpenKeys, setCustomOpenKeys] = useState<Record<string, boolean>>({});
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [localFiles, setLocalFiles] = useState<RequirementAttachment[]>([]);
   const [previewFile, setPreviewFile] = useState<RequirementAttachment | null>(null);
+  const [previewKbMatch, setPreviewKbMatch] = useState<CodeMatchItem | null>(null);
   const [uploadNotice, setUploadNotice] = useState<{
     kind: "ok" | "error";
     text: string;
@@ -165,12 +173,13 @@ export function Step1Requirement({
   );
   const hasRequirement = Boolean(requirement.trim() || uploadedFiles.length > 0);
   const clarificationReady = Boolean(clarification?.complete && !clarificationStale);
-  const skipDisabled = Boolean(busy || listening || !hasRequirement);
+  const actionLocked = Boolean(busy || readOnly);
+  const skipDisabled = Boolean(actionLocked || listening || !hasRequirement);
   const primaryDisabled = Boolean(
-    busy || listening || !hasRequirement
+    actionLocked || listening || !hasRequirement
   );
   const localKbSearchDisabled = Boolean(
-    busy || listening || enabledKnowledgeBaseIds.length === 0 || !hasRequirement
+    actionLocked || listening || enabledKnowledgeBaseIds.length === 0 || !hasRequirement
   );
 
   useEffect(() => {
@@ -215,12 +224,8 @@ export function Step1Requirement({
     }, 4000);
   }
 
-  async function handleRequirementFileChange(
-    event: React.ChangeEvent<HTMLInputElement>
-  ) {
-    const selectedFiles = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    if (selectedFiles.length === 0) return;
+  async function processRequirementFiles(selectedFiles: File[]) {
+    if (selectedFiles.length === 0 || actionLocked || uploadingFile) return;
 
     const remaining = MAX_UPLOAD_FILES - uploadedFiles.length;
     if (remaining <= 0) {
@@ -309,6 +314,55 @@ export function Step1Requirement({
     }
   }
 
+  async function handleRequirementFileChange(
+    event: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const selectedFiles = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    await processRequirementFiles(selectedFiles);
+  }
+
+  function hasDraggedFiles(event: React.DragEvent): boolean {
+    return !actionLocked && Array.from(event.dataTransfer?.types ?? []).includes("Files");
+  }
+
+  function handleFileDragEnter(event: React.DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDraggingFile(true);
+  }
+
+  function handleFileDragOver(event: React.DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleFileDragLeave(event: React.DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFile(false);
+    }
+  }
+
+  function handleFileDrop(event: React.DragEvent) {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingFile(false);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (dropped.length > 0) {
+      void processRequirementFiles(dropped);
+    }
+  }
+
   function renderUploadControl() {
     const reachedLimit = uploadedFiles.length >= MAX_UPLOAD_FILES;
     return (
@@ -316,11 +370,11 @@ export function Step1Requirement({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={Boolean(busy || uploadingFile || reachedLimit)}
+          disabled={Boolean(actionLocked || uploadingFile || reachedLimit)}
           title={
             reachedLimit
               ? `最多支持上传 ${MAX_UPLOAD_FILES} 个文件`
-              : `上传 .md / .txt / .docx / .pdf 文件（最多 ${MAX_UPLOAD_FILES} 个）`
+              : `点击或拖拽上传 .md / .txt / .docx / .pdf 文件（最多 ${MAX_UPLOAD_FILES} 个）`
           }
           aria-label="上传需求文件"
           className="inline-flex h-9 items-center gap-1.5 rounded-full border border-black/[0.08] bg-white/85 px-3 text-xs font-medium text-[#18181b] shadow-sm backdrop-blur-sm transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
@@ -398,19 +452,22 @@ export function Step1Requirement({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateUploadedFiles((prev) =>
-                      prev.filter((f) => f.id !== item.id)
-                    )
-                  }
-                  title="删除该文件"
-                  aria-label={`删除 ${item.name}`}
-                  className="shrink-0 rounded-full p-1 text-[#71717a] transition hover:bg-red-50 hover:text-red-600"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    disabled={actionLocked}
+                    onClick={() =>
+                      updateUploadedFiles((prev) =>
+                        prev.filter((f) => f.id !== item.id)
+                      )
+                    }
+                    title="删除该文件"
+                    aria-label={`删除 ${item.name}`}
+                    className="shrink-0 rounded-full p-1 text-[#71717a] transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -419,40 +476,47 @@ export function Step1Requirement({
     );
   }
 
+  const contextSummaryParts: string[] = [];
+  if (enabledMcpIds.length > 0) contextSummaryParts.push(`${enabledMcpIds.length} 个 MCP`);
+  if (enabledKnowledgeBaseIds.length > 0) {
+    contextSummaryParts.push(`${enabledKnowledgeBaseIds.length} 个知识库`);
+  }
+  if (localKnowledgeMatch && localKnowledgeMatch.matches.length > 0) {
+    contextSummaryParts.push(`保留 ${localKnowledgeMatch.matches.length} 份文档`);
+  }
+
   return (
-    <section className="min-w-0 space-y-5">
-      {/* Requirement Input Card */}
+    <section className="min-w-0 space-y-6">
+      {readOnly && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-white/80 px-4 py-2.5 text-xs text-[#52525b] shadow-2xs"
+        >
+          <span className="inline-flex items-center gap-2 font-medium text-[#18181b]">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            当前步骤已完成，处于只读回顾模式（可查阅内容与附件，功能按钮已锁定）
+          </span>
+        </div>
+      )}
+      {/* 01 Requirement Input Card */}
       <div
         onPointerMove={handleCardLightMove}
         className="mac-card ambra-light-card p-5 sm:p-6"
       >
-        {/* Optional Requirement Title */}
-        <div className="mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="requirement-title" className="text-sm font-semibold text-[#18181b]">
-              需求标题
-            </label>
-            <span className="text-xs text-[#71717a]">选填，用于 PRD 标题与历史记录展示</span>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white">
+              01
+            </span>
+            <h2 className="text-sm font-semibold text-[#18181b]">需求定义</h2>
+            <span className="hidden text-xs text-[#71717a] sm:inline">
+              填写需求背景与核心规则，或直接拖入参考文件
+            </span>
           </div>
-          <input
-            id="requirement-title"
-            type="text"
-            maxLength={80}
-            value={title}
-            onChange={(event) => onTitleChange(event.target.value)}
-            disabled={Boolean(busy)}
-            placeholder="例如：订单退款审批流优化（不填将自动提取）"
-            className="mac-input mt-2 w-full px-4 py-2.5 text-sm text-[#18181b]"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="requirement" className="text-sm font-semibold text-[#18181b]">
-            需求内容
-          </label>
           <div className="flex items-center gap-2">
             <span className="rounded-full border border-black/[0.08] bg-white/60 px-2.5 py-0.5 text-xs font-medium text-[#52525b]">
               {requirement.length} 字
+              {uploadedFiles.length > 0 ? ` · ${uploadedFiles.length} 个附件` : ""}
             </span>
             <button
               type="button"
@@ -467,6 +531,33 @@ export function Step1Requirement({
           </div>
         </div>
 
+        {/* Optional Requirement Title */}
+        <div className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="requirement-title" className="text-xs font-semibold text-[#52525b]">
+              需求标题
+            </label>
+            <span className="text-xs text-[#71717a]">选填，用于 PRD 标题与历史记录展示</span>
+          </div>
+          <input
+            id="requirement-title"
+            type="text"
+            maxLength={80}
+            value={title}
+            onChange={(event) => onTitleChange(event.target.value)}
+            disabled={actionLocked}
+            placeholder="例如：订单退款审批流优化（不填将自动提取）"
+            className="mac-input mt-2 w-full px-4 py-2.5 text-sm text-[#18181b]"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="requirement" className="text-xs font-semibold text-[#52525b]">
+            需求内容
+          </label>
+          <span className="text-xs text-[#71717a]">支持拖拽 .md / .txt / .docx / .pdf 到输入框内上传</span>
+        </div>
+
         <input
           ref={fileInputRef}
           type="file"
@@ -476,30 +567,90 @@ export function Step1Requirement({
           onChange={(event) => void handleRequirementFileChange(event)}
         />
 
-        <div className="mac-input-shell mt-3 flex flex-col">
+        <div
+          onDragEnter={handleFileDragEnter}
+          onDragOver={handleFileDragOver}
+          onDragLeave={handleFileDragLeave}
+          onDrop={handleFileDrop}
+          className={`mac-input-shell relative mt-3 flex flex-col transition ${
+            isDraggingFile
+              ? "border-[#007aff]/60 bg-blue-50/35 ring-2 ring-[#007aff]/35"
+              : ""
+          }`}
+        >
+          {isDraggingFile && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-white/80 backdrop-blur-[2px]">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#007aff]/35 bg-blue-50/90 px-4 py-2 text-xs font-semibold text-[#0055b3] shadow-sm">
+                <Paperclip className="h-3.5 w-3.5" />
+                松开即可上传参考文件（md / txt / docx / pdf）
+              </div>
+            </div>
+          )}
           <textarea
             id="requirement"
             rows={7}
             value={requirement}
+            readOnly={readOnly}
             onChange={(event) => onRequirementChange(event.target.value)}
             placeholder="描述业务背景、目标、核心功能和已知规则"
             className="block w-full resize-y rounded-t-2xl bg-transparent px-4 pt-4 pb-2 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-3">
             {renderUploadControl()}
-            {renderPromptActions("requirement")}
+            {!readOnly && renderPromptActions("requirement")}
           </div>
         </div>
         {renderUploadedFilesList()}
+      </div>
 
-        {/* MCP & Local Knowledge Base Switches Card */}
-        <div className="mac-subcard mt-4 divide-y divide-black/[0.06] px-3.5 sm:px-4">
-          {/* Section 1: MCP */}
-          <div className="py-3.5">
-            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
-              <Plug className="h-3.5 w-3.5 text-[#52525b]" />
-              <span>关联 MCP</span>
-            </div>
+      {/* 02 Context Sources Card (MCP & Knowledge Base) */}
+      <div
+        onPointerMove={handleCardLightMove}
+        className="mac-card ambra-light-card p-5 sm:p-6"
+      >
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 ${
+            contextExpanded ? "border-b border-black/[0.06] pb-3.5" : ""
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white">
+              02
+            </span>
+            <h2 className="text-sm font-semibold text-[#18181b]">关联上下文</h2>
+            <span className="rounded-full border border-black/[0.08] bg-white/65 px-2.5 py-0.5 text-[11px] font-medium text-[#52525b]">
+              {contextSummaryParts.length > 0
+                ? contextSummaryParts.join(" · ")
+                : "可选 · 未启用"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setContextExpanded((prev) => !prev)}
+            className="mac-btn-subtle inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+          >
+            {contextExpanded ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" />
+                <span>收起</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                <span>展开配置</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {contextExpanded && (
+          <div className="divide-y divide-black/[0.06]">
+            {/* Section 1: MCP */}
+            <div className="py-4">
+              <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
+                <Plug className="h-3.5 w-3.5 text-[#52525b]" />
+                <span>关联 MCP</span>
+              </div>
 
             {mcpServers.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -507,7 +658,7 @@ export function Step1Requirement({
                 <button
                   type="button"
                   onClick={onOpenMcpSettings}
-                  disabled={Boolean(busy)}
+                  disabled={actionLocked}
                   className="mac-btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
                 >
                   <Settings className="h-3.5 w-3.5" />
@@ -548,7 +699,7 @@ export function Step1Requirement({
                         role="switch"
                         aria-checked={enabled}
                         aria-label={`是否启用 ${server.name}`}
-                        disabled={Boolean(busy)}
+                        disabled={actionLocked}
                         onClick={() => onToggleMcp(server.id, !enabled)}
                         className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
                           enabled
@@ -583,7 +734,7 @@ export function Step1Requirement({
                 <button
                   type="button"
                   onClick={onOpenLocalKbSettings}
-                  disabled={Boolean(busy)}
+                  disabled={actionLocked}
                   className="text-[11px] font-medium text-[#71717a] transition hover:text-[#18181b] disabled:opacity-50"
                 >
                   管理知识库
@@ -597,7 +748,7 @@ export function Step1Requirement({
                 <button
                   type="button"
                   onClick={onOpenLocalKbSettings}
-                  disabled={Boolean(busy)}
+                  disabled={actionLocked}
                   className="mac-btn-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
                 >
                   <Settings className="h-3.5 w-3.5" />
@@ -635,7 +786,7 @@ export function Step1Requirement({
                           role="switch"
                           aria-checked={enabled}
                           aria-label={`是否启用知识库 ${kb.name}`}
-                          disabled={Boolean(busy)}
+                          disabled={actionLocked}
                           onClick={() => onToggleKnowledgeBase(kb.id, !enabled)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
                             enabled ? "bg-[#18181b]" : "bg-black/15"
@@ -675,23 +826,83 @@ export function Step1Requirement({
                     </div>
 
                     {localKnowledgeMatch && (
-                      <div className="mac-subcard p-3 text-xs text-[#18181b]">
-                        <p className="font-semibold text-[#18181b]">
-                          {localKnowledgeMatch.matches.length
-                            ? `已检索到 ${localKnowledgeMatch.matches.length} 份相关文档`
-                            : "未在所选知识库中检索到相关文档"}
-                        </p>
+                      <div className="mac-subcard space-y-2.5 p-3.5 text-xs text-[#18181b]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-semibold text-[#18181b]">
+                            {localKnowledgeMatch.matches.length
+                              ? `已检索到 ${localKnowledgeMatch.matches.length} 份相关文档`
+                              : "当前无保留的相关文档（可重新检索）"}
+                          </p>
+                          {localKnowledgeMatch.matches.length > 0 && (
+                            <span className="text-[11px] text-[#71717a]">
+                              点击卡片预览，删除无关文档后仅带入保留项
+                            </span>
+                          )}
+                        </div>
                         {localKnowledgeMatch.matches.length > 0 && (
-                          <ul className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-[#3f3f46]">
-                            {localKnowledgeMatch.matches.map(({ filePath }) => (
-                              <li
-                                key={filePath}
-                                className="break-all rounded-lg border border-black/[0.08] bg-white/75 px-2.5 py-1"
-                              >
-                                {filePath}
-                              </li>
-                            ))}
-                          </ul>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            {localKnowledgeMatch.matches.map((match) => {
+                              const normalizedPath = match.filePath.replace(/\\/g, "/");
+                              const slashIdx = normalizedPath.lastIndexOf("/");
+                              const fileName =
+                                slashIdx >= 0
+                                  ? normalizedPath.slice(slashIdx + 1)
+                                  : normalizedPath;
+                              const folderPath =
+                                slashIdx >= 0 ? normalizedPath.slice(0, slashIdx) : "";
+                              const dotIdx = fileName.lastIndexOf(".");
+                              const ext =
+                                dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "md";
+                              const badge = getFileBadge(ext);
+
+                              return (
+                                <div
+                                  key={match.filePath}
+                                  className="group relative flex items-start gap-2.5 rounded-xl border border-black/[0.08] bg-white/85 p-3 shadow-[0_1px_4px_rgba(15,23,42,0.04)] transition hover:border-black/[0.16] hover:bg-white"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewKbMatch(match)}
+                                    title={`点击预览匹配片段：${match.filePath}`}
+                                    className="flex min-w-0 flex-1 items-start gap-2.5 text-left focus:outline-none"
+                                  >
+                                    <span
+                                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-[10px] font-bold tracking-wide ${badge.className}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="line-clamp-2 text-xs font-semibold leading-snug text-[#18181b]">
+                                        {fileName}
+                                      </div>
+                                      {folderPath && (
+                                        <div
+                                          className="mt-1 truncate text-[11px] text-[#71717a]"
+                                          title={folderPath}
+                                        >
+                                          {folderPath}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </button>
+                                  {!readOnly && onRemoveLocalKnowledgeMatch && (
+                                    <button
+                                      type="button"
+                                      disabled={actionLocked}
+                                      onClick={() =>
+                                        onRemoveLocalKnowledgeMatch(match.filePath)
+                                      }
+                                      title="移除此文档（不带入本次需求）"
+                                      aria-label={`移除 ${fileName}`}
+                                      className="shrink-0 rounded-full p-1 text-[#71717a] transition hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
                     )}
@@ -699,21 +910,22 @@ export function Step1Requirement({
                 )}
               </>
             )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* AI Clarification Card */}
+      {/* 03 AI Clarification Card */}
       <div
         onPointerMove={handleCardLightMove}
         className="mac-card ambra-light-card p-5 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#18181b]">
-              <Sparkles className="h-4 w-4 text-[#52525b]" />
-              <span>AI 需求澄清</span>
-            </div>
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white">
+              03
+            </span>
+            <h2 className="text-sm font-semibold text-[#18181b]">AI 需求澄清</h2>
             {clarificationReady ? (
               <span className="inline-flex items-center gap-1 rounded-[6px] border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                 <CheckCircle2 className="h-3 w-3" />
@@ -727,7 +939,7 @@ export function Step1Requirement({
                     ? "未填项将自动按默认处理，可继续追问或直接进入下一步。"
                     : needsLocalKnowledgeDir
                       ? "请先在「设置 → 知识库」中选择本地知识库目录，或关闭关联开关后再开始澄清。"
-                      : "可选：让 AI 帮你查漏补缺，理清边界规则。"}
+                      : "可选 · 只问阻断方案的核心决策项"}
               </p>
             )}
           </div>
@@ -789,7 +1001,7 @@ export function Step1Requirement({
               <button
                 type="button"
                 onClick={onResetClarification}
-                disabled={Boolean(busy || listening)}
+                disabled={Boolean(actionLocked || listening)}
                 className="inline-flex items-center gap-1 rounded-[8px] border border-emerald-600/25 bg-white/70 px-2.5 py-1.5 text-[11px] font-medium text-emerald-900 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -805,7 +1017,7 @@ export function Step1Requirement({
             <button
               type="button"
               onClick={onResetClarification}
-              disabled={Boolean(busy || listening)}
+              disabled={Boolean(actionLocked || listening)}
               className="inline-flex items-center gap-1 rounded-[8px] border border-amber-500/35 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw className="h-3 w-3" />
@@ -939,7 +1151,7 @@ export function Step1Requirement({
                     {activeHasPendingRecommended && (
                       <button
                         type="button"
-                        disabled={busy === "clarify"}
+                        disabled={actionLocked}
                         onClick={handleAdoptRecommended}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.12] bg-white px-3 py-1.5 text-xs font-medium text-[#18181b] shadow-xs transition hover:border-black/[0.24] hover:bg-[#fafafa] disabled:cursor-not-allowed disabled:opacity-45"
                       >
@@ -980,7 +1192,7 @@ export function Step1Requirement({
                             <button
                               type="button"
                               aria-pressed={isSkipped}
-                              disabled={busy === "clarify"}
+                              disabled={actionLocked}
                               onClick={() =>
                                 onUpdateAnswer(activeRoundIndex, questionIndex, {
                                   skipped: !isSkipped,
@@ -1005,7 +1217,7 @@ export function Step1Requirement({
                                   <button
                                     key={option}
                                     type="button"
-                                    disabled={busy === "clarify"}
+                                    disabled={actionLocked}
                                     onClick={() => {
                                       setCustomOpenKeys((prev) => ({
                                         ...prev,
@@ -1051,7 +1263,7 @@ export function Step1Requirement({
 
                               <button
                                 type="button"
-                                disabled={busy === "clarify"}
+                                disabled={actionLocked}
                                 onClick={() => {
                                   setCustomOpenKeys((prev) => ({
                                     ...prev,
@@ -1083,7 +1295,7 @@ export function Step1Requirement({
                               id={inputId}
                               rows={2}
                               value={item.answer}
-                              readOnly={busy === "clarify"}
+                              readOnly={actionLocked}
                               onChange={(event) =>
                                 onUpdateAnswer(activeRoundIndex, questionIndex, {
                                   answer: event.target.value,
@@ -1129,13 +1341,16 @@ export function Step1Requirement({
         )}
       </div>
 
-      {/* Standalone Next Step Selection Card — 3 unified interactive choices */}
+      {/* 04 Standalone Next Step Selection Card — 3 unified interactive choices */}
       <div
         onPointerMove={handleCardLightMove}
         className="mac-card ambra-light-card p-5 sm:p-6"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white">
+              04
+            </span>
             <h2 className="text-sm font-semibold text-[#18181b]">选择下一步</h2>
             {clarificationReady && (
               <span className="inline-flex items-center gap-1 rounded-[6px] bg-[#18181b] px-2 py-0.5 text-[11px] font-medium text-white">
@@ -1258,17 +1473,34 @@ export function Step1Requirement({
               </div>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col">
+            <div
+              onDragEnter={handleFileDragEnter}
+              onDragOver={handleFileDragOver}
+              onDragLeave={handleFileDragLeave}
+              onDrop={handleFileDrop}
+              className={`relative flex min-h-0 flex-1 flex-col transition ${
+                isDraggingFile ? "bg-blue-50/35" : ""
+              }`}
+            >
+              {isDraggingFile && (
+                <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#007aff]/50 bg-white/85 backdrop-blur-[2px]">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-[#007aff]/35 bg-blue-50/90 px-4 py-2 text-xs font-semibold text-[#0055b3] shadow-sm">
+                    <Paperclip className="h-3.5 w-3.5" />
+                    松开即可上传参考文件（md / txt / docx / pdf）
+                  </div>
+                </div>
+              )}
               <textarea
                 ref={expandedTextareaRef}
                 value={requirement}
+                readOnly={readOnly}
                 onChange={(event) => onRequirementChange(event.target.value)}
                 placeholder="描述业务背景、目标、核心功能和已知规则"
                 className="min-h-0 w-full flex-1 resize-none bg-transparent px-5 pt-4 pb-2 text-[15px] leading-relaxed text-[#18181b] placeholder:text-[#71717a] focus:outline-none sm:px-6 sm:pt-5"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-1 pb-3 sm:px-6">
                 {renderUploadControl()}
-                {renderPromptActions("requirement")}
+                {!readOnly && renderPromptActions("requirement")}
               </div>
             </div>
 
@@ -1285,6 +1517,59 @@ export function Step1Requirement({
           </div>
         </div>
       )}
+      {previewKbMatch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`预览知识库文档：${previewKbMatch.filePath}`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setPreviewKbMatch(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4 backdrop-blur-md"
+        >
+          <div className="mac-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden bg-white/95 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 border-b border-black/[0.08] px-5 py-3.5">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-[#18181b]">
+                  {previewKbMatch.filePath.replace(/\\/g, "/").split("/").pop()}
+                </div>
+                <div
+                  className="mt-0.5 truncate text-[11px] text-[#71717a]"
+                  title={previewKbMatch.filePath}
+                >
+                  {previewKbMatch.filePath}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!readOnly && onRemoveLocalKnowledgeMatch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRemoveLocalKnowledgeMatch(previewKbMatch.filePath);
+                      setPreviewKbMatch(null);
+                    }}
+                    className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-600 transition hover:bg-red-100"
+                  >
+                    移除此文档
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewKbMatch(null)}
+                  aria-label="关闭预览"
+                  className="mac-btn-icon h-8 w-8 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 text-sm leading-relaxed text-[#18181b]">
+              {previewKbMatch.snippet || "（无可用摘要片段）"}
+            </div>
+          </div>
+        </div>
+      )}
+
       {previewFile && (
         <div
           role="dialog"
